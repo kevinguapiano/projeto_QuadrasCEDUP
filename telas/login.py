@@ -1,48 +1,34 @@
-"""Telas da aplicação Quadra Search."""
-
-from ui.tema import ESPACAMENTO_1, ESPACAMENTO_2, ESPACAMENTO_3, ESPACAMENTO_4
-from ui.tema import TAMANHO_TITULO_TELA, TAMANHO_TITULO_CARTAO, TAMANHO_TEXTO, TAMANHO_LEGENDA
-from ui.tema import RAIO_CARTAO, RAIO_CONTROLE, RAIO_CHIP
+"""Tela de login e cadastro de jogadores e gestores."""
 
 import asyncio
-import math
 import sqlite3
-import urllib.parse
-from datetime import datetime
 
 import flet as ft
 
-from database import (
-    autenticar_usuario,
-    criar_usuario,
-)
-
-from ui.componentes import (
-    botao_principal,
-    campo_formulario,
-)
-
+from database import autenticar_usuario, criar_usuario
+from ui.componentes import botao_principal, campo_formulario, tratar_erro
 from ui.tema import (
     BORDA,
+    ESPACAMENTO_1,
+    ESPACAMENTO_2,
+    ESPACAMENTO_4,
     FUNDO,
     LARANJA,
+    RAIO_CHIP,
+    RAIO_CONTROLE,
     SUPERFICIE,
     SUPERFICIE_ELEVADA,
+    TAMANHO_LEGENDA,
+    TAMANHO_TEXTO,
+    TAMANHO_TITULO_TELA,
     TEXTO,
     TEXTO_SUAVE,
     VERMELHO_SUAVE,
 )
 
+
 def construir_tela_login(ctx):
     page = ctx.page
-    sessao_usuario = ctx.sessao_usuario
-    estado_busca = ctx.estado_busca
-    dialogo_reserva_aberto = ctx.dialogo_reserva_aberto
-    botao_notificacao_atual = ctx.botao_notificacao_atual
-    reserva_rapida = ctx.reserva_rapida
-    navegar = ctx.navegar
-    acoes_appbar = ctx.acoes_appbar
-    # Campos de entrada de dados para credenciais
     input_usuario = ft.TextField(
         label="Usuário", border_radius=RAIO_CONTROLE, prefix_icon=ft.Icons.PERSON,
         bgcolor=SUPERFICIE_ELEVADA, border_color=BORDA, focused_border_color=LARANJA,
@@ -54,31 +40,38 @@ def construir_tela_login(ctx):
     )
     txt_erro = ft.Text("", color=VERMELHO_SUAVE, size=TAMANHO_LEGENDA, text_align=ft.TextAlign.CENTER)
 
-    # Validação do login de acordo com o perfil
+    def entrar(usuario):
+        ctx.sessao_usuario.update(usuario)
+        destino = ctx.rota_apos_login()
+        if destino == page.route:
+            ctx.reconstruir_rota()  # já está na rota do convite: só monta a tela agora logado
+        else:
+            ctx.navegar(destino)
+
     def autenticar(e):
-        usr = (input_usuario.value or "").strip().lower()
-        pwd = (input_senha.value or "").strip()
+        # A senha é comparada exatamente como foi digitada (o cadastro também não a altera).
         try:
-            usuario = autenticar_usuario(usr, pwd)
+            usuario = autenticar_usuario(input_usuario.value or "", input_senha.value or "")
         except sqlite3.Error:
             txt_erro.value = "Não foi possível verificar seus dados. Tente novamente."
             page.update()
             return
         if usuario is None:
-            txt_erro.value = "Login incorreto! Tente novamente."
+            txt_erro.value = "Usuário ou senha incorretos."
             page.update()
             return
-        sessao_usuario.update(usuario)
         txt_erro.value = ""
-        navegar("/gestor" if usuario["tipo"] == "gestor" else "/home")
+        entrar(usuario)
 
+    input_usuario.on_submit = lambda e: input_senha.focus()
     input_senha.on_submit = autenticar
 
     def abrir_cadastro(tipo):
-        nome_tela = "jogador" if tipo == "jogador" else "gestor"
         campo_nome = campo_formulario("Seu nome", autofocus=True)
-        campo_telefone = campo_formulario("Telefone para contato (opcional)", keyboard_type=ft.KeyboardType.PHONE)
-        campo_novo_usuario = campo_formulario("Nome de usuário")
+        campo_telefone = campo_formulario(
+            "Telefone com DDD (opcional)", keyboard_type=ft.KeyboardType.PHONE
+        )
+        campo_novo_usuario = campo_formulario("Nome de usuário (mínimo 3 caracteres)")
         campo_nova_senha = campo_formulario(
             "Senha (mínimo 8 caracteres)", password=True, can_reveal_password=True
         )
@@ -99,34 +92,20 @@ def construir_tela_login(ctx):
                     nome_exibicao=campo_nome.value or "",
                     telefone=campo_telefone.value or "",
                 )
-            except ValueError as erro:
+            except Exception as erro:
                 botao_cadastrar.disabled = False
                 progresso_cadastro.visible = False
-                erro_cadastro.value = "Confira os dados informados e tente novamente."
-                page.update()
+                tratar_erro(ctx, erro, "Não foi possível criar a conta. Tente novamente.", erro_cadastro)
                 return
-            except sqlite3.Error:
-                botao_cadastrar.disabled = False
-                progresso_cadastro.visible = False
-                erro_cadastro.value = "Não foi possível criar a conta. Tente novamente."
-                page.update()
-                return
-            except Exception:
-                botao_cadastrar.disabled = False
-                progresso_cadastro.visible = False
-                erro_cadastro.value = "O cadastro não foi concluído. Confira os dados e tente novamente."
-                page.update()
-                return
-            page.pop_dialog()
-            sessao_usuario.update(usuario)
-            navegar("/gestor" if tipo == "gestor" else "/home")
+            ctx.fechar_dialogo()
+            entrar(usuario)
 
         botao_cadastrar.on_click = cadastrar
 
-        page.show_dialog(
+        ctx.abrir_dialogo(
             ft.AlertDialog(
                 modal=True,
-                title=ft.Text(f"Criar conta de {nome_tela}", color=TEXTO),
+                title=ft.Text(f"Criar conta de {tipo}", color=TEXTO),
                 content=ft.Column(
                     [campo_nome, campo_telefone, campo_novo_usuario, campo_nova_senha, erro_cadastro, progresso_cadastro],
                     tight=True,
@@ -134,16 +113,14 @@ def construir_tela_login(ctx):
                     scroll=ft.ScrollMode.AUTO,
                 ),
                 actions=[
-                    ft.OutlinedButton("Cancelar", height=48, on_click=lambda e: page.pop_dialog()),
+                    ft.OutlinedButton("Cancelar", height=48, on_click=lambda e: ctx.fechar_dialogo()),
                     botao_cadastrar,
                 ],
             )
         )
 
-    # Cartão centralizado contendo o formulário de login
     card_login = ft.Container(
         width=min(440, max(260, (page.width or 472) - 32)),
-        max_width=440,
         padding=ESPACAMENTO_4,
         bgcolor=SUPERFICIE,
         border_radius=RAIO_CHIP,
@@ -154,6 +131,17 @@ def construir_tela_login(ctx):
             ft.Text("Quadra Search", size=TAMANHO_TITULO_TELA, weight="bold", color=TEXTO),
             ft.Text("Encontre e reserve sua próxima partida", color=TEXTO_SUAVE, size=TAMANHO_TEXTO),
             ft.Container(height=ESPACAMENTO_1),
+            *(
+                [ft.Container(
+                    ft.Row([
+                        ft.Icon(ft.Icons.GROUPS, color=LARANJA),
+                        ft.Text("Você foi chamado para um racha! Entre ou crie sua conta de jogador para participar.",
+                                color=TEXTO, size=TAMANHO_LEGENDA, expand=True),
+                    ]),
+                    padding=ESPACAMENTO_2, border=ft.Border.all(1, LARANJA), border_radius=RAIO_CONTROLE,
+                )]
+                if ctx.rota_pendente else []
+            ),
             input_usuario,
             input_senha,
             txt_erro,
@@ -164,13 +152,7 @@ def construir_tela_login(ctx):
     )
 
     return ft.View(
-        [
-            ft.Container(
-                content=card_login,
-                alignment=ft.Alignment(0, 0),
-                expand=True
-            )
-        ],
+        [ft.Container(content=card_login, alignment=ft.Alignment(0, 0), expand=True)],
         route="/",
         padding=16,
         bgcolor=FUNDO,

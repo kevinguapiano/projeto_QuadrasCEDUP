@@ -1,9 +1,12 @@
 """Componentes visuais e formatadores reutilizados pelas telas."""
 
 import asyncio
-from datetime import datetime
+import urllib.parse
+from datetime import datetime, timedelta, timezone
 
 import flet as ft
+
+from database import FUSO_LOCAL, agora_local
 
 from ui.tema import (
     BORDA,
@@ -23,6 +26,7 @@ from ui.tema import (
     TAMANHO_LEGENDA,
     AREA_TOQUE,
     RAIO_CARTAO,
+    RAIO_CHIP,
     RAIO_CONTROLE,
     SUPERFICIE_ELEVADA,
     VERDE_ESCURO,
@@ -116,20 +120,15 @@ def cartao_quadra(
 
     def selecionar_horario(e, horario):
         sinalizar_clique_secundario()
-        ctx.selecao_pendente = {
-            "quadra_id": quadra["id"],
-            "data": horario["data"],
-            "hora": horario["hora"],
-        }
-        ctx.navegar(f"/quadra/{quadra['id']}")
+        ctx.abrir_quadra(quadra["id"], hora=horario["hora"], data=horario["data"])
 
     def reservar_novamente(e):
         sinalizar_clique_secundario()
-        ctx.reservar_novamente(quadra["id"], rebook_hora)
+        ctx.abrir_quadra(quadra["id"], hora=rebook_hora)
 
     imagem = (
         ft.Image(
-            src=quadra.get("foto_url", ""),
+            src=miniatura(quadra.get("foto_url", "")),
             fit=ft.BoxFit.COVER,
             error_content=ft.Icon(ft.Icons.SPORTS_SOCCER, color=TEXTO_SUAVE, size=48),
             expand=True,
@@ -164,7 +163,7 @@ def cartao_quadra(
             tooltip="Excluir quadra",
             width=AREA_TOQUE,
             height=AREA_TOQUE,
-            on_click=lambda e: ctx.excluir_quadra(e, quadra["id"]),
+            on_click=lambda e: (sinalizar_clique_secundario(), ctx.excluir_quadra(quadra["id"], quadra["nome"])),
         )
         acoes_foto.append(
             ft.Container(
@@ -180,7 +179,8 @@ def cartao_quadra(
             ft.Container(
                 content=imagem,
                 bgcolor=SUPERFICIE_ELEVADA,
-                alignment=ft.Alignment(0, 0),
+                # Sem alignment a foto é obrigada a ocupar o cartão inteiro (o COVER recorta).
+                alignment=None if quadra.get("foto_url") else ft.Alignment(0, 0),
                 left=0,
                 top=0,
                 right=0,
@@ -244,30 +244,7 @@ def cartao_quadra(
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
     )
 
-    confirmacao_automatica = bool(quadra.get("confirmacao_automatica"))
-    selo = ft.Container(
-        content=ft.Row(
-            [
-                ft.Icon(
-                    ft.Icons.CHECK_CIRCLE if confirmacao_automatica else ft.Icons.SCHEDULE,
-                    color=VERDE if confirmacao_automatica else AMBAR,
-                    size=16,
-                ),
-                ft.Text(
-                    "Confirmação imediata" if confirmacao_automatica else "Sujeita à aprovação",
-                    color=VERDE if confirmacao_automatica else AMBAR,
-                    size=TAMANHO_LEGENDA,
-                    weight="bold",
-                ),
-            ],
-            spacing=ESPACAMENTO_1,
-            tight=True,
-        ),
-        bgcolor=VERDE_ESCURO if confirmacao_automatica else SUPERFICIE_ELEVADA,
-        border=ft.Border.all(1, VERDE if confirmacao_automatica else AMBAR),
-        border_radius=RAIO_CONTROLE,
-        padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_1, vertical=ESPACAMENTO_1),
-    )
+    selo = selo_confirmacao(quadra.get("confirmacao_automatica"))
 
     comodidades = ft.Row(
         [
@@ -288,7 +265,7 @@ def cartao_quadra(
                     ),
                     bgcolor=VERDE,
                     border_radius=RAIO_CHIP,
-                    padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_2, vertical=ESPACAMENTO_1),
+                    width=72,
                     height=AREA_TOQUE,
                     alignment=ft.Alignment(0, 0),
                     tooltip=f"Reservar às {horario['hora']}",
@@ -303,9 +280,7 @@ def cartao_quadra(
                     bgcolor=INDISPONIVEL,
                     border=ft.Border.all(1, BORDA),
                     border_radius=RAIO_CHIP,
-                    padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_2, vertical=ESPACAMENTO_1),
-                    height=AREA_TOQUE,
-                    alignment=ft.Alignment(0, 0),
+                    padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_2, vertical=12),
                 )
             ]
         )
@@ -365,11 +340,112 @@ def formatar_preco(valor):
     return f"R$ {valor:.2f}".replace(".", ",")
 
 
+def miniatura(url, largura=480):
+    """Pede ao Unsplash uma versão menor da foto para os cartões (economiza dados no celular)."""
+    if "images.unsplash.com" in (url or "") and "w=1200" in url:
+        return url.replace("w=1200", f"w={largura}")
+    return url
+
+
 def exibir_data(data):
     try:
         return datetime.strptime(data, "%Y-%m-%d").strftime("%d/%m/%Y")
-    except ValueError:
+    except (TypeError, ValueError):
         return data
+
+
+DIAS_CURTOS = ("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom")
+
+
+def rotulo_dia(data, separador=" "):
+    """'Hoje', 'Amanhã' ou 'Seg 05/06' para uma data AAAA-MM-DD."""
+    try:
+        dia = datetime.strptime(data, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return exibir_data(data)
+    hoje = agora_local().date()
+    nome = {hoje: "Hoje", hoje + timedelta(days=1): "Amanhã"}.get(dia, DIAS_CURTOS[dia.weekday()])
+    return f"{nome}{separador}{dia:%d/%m}"
+
+
+def exibir_data_hora(valor_utc):
+    """Converte o CURRENT_TIMESTAMP do SQLite (UTC) para 'dd/mm/aaaa às HH:MM' local."""
+    try:
+        instante = datetime.strptime(valor_utc, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return valor_utc or ""
+    return instante.astimezone(FUSO_LOCAL).strftime("%d/%m/%Y às %H:%M")
+
+
+def link_whatsapp(mensagem, telefone=""):
+    """Link wa.me com mensagem; com telefone (DDD + número), abre a conversa direto."""
+    numero = "".join(caractere for caractere in (telefone or "") if caractere.isdigit())
+    if numero and not numero.startswith("55"):
+        numero = "55" + numero
+    return f"https://wa.me/{numero}?text={urllib.parse.quote(mensagem, safe='')}"
+
+
+def numero_whatsapp(telefone):
+    """Indica se o telefone tem dígitos suficientes para abrir uma conversa."""
+    return len("".join(c for c in (telefone or "") if c.isdigit())) >= 10
+
+
+def selo_confirmacao(automatica):
+    automatica = bool(automatica)
+    cor = VERDE if automatica else AMBAR
+    return ft.Container(
+        content=ft.Row(
+            [
+                ft.Icon(ft.Icons.CHECK_CIRCLE if automatica else ft.Icons.SCHEDULE, color=cor, size=16),
+                ft.Text(
+                    "Confirmação imediata" if automatica else "Sujeita à aprovação",
+                    color=cor,
+                    size=TAMANHO_LEGENDA,
+                    weight="bold",
+                ),
+            ],
+            spacing=ESPACAMENTO_1,
+            tight=True,
+        ),
+        bgcolor=VERDE_ESCURO if automatica else SUPERFICIE_ELEVADA,
+        border=ft.Border.all(1, cor),
+        border_radius=RAIO_CONTROLE,
+        padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_1, vertical=ESPACAMENTO_1),
+    )
+
+
+def chip_filtro(rotulo, ao_clicar, icone=None, dado=None):
+    """Chip clicável dos filtros da Home; o destaque é aplicado por marcar_chip."""
+    texto = ft.Text(rotulo, color=TEXTO, weight="bold", size=TAMANHO_LEGENDA)
+    conteudo = (
+        ft.Row([ft.Icon(icone, color=TEXTO_SUAVE, size=18), texto], spacing=ESPACAMENTO_1, tight=True)
+        if icone
+        else texto
+    )
+    return ft.Container(
+        content=conteudo,
+        data=dado if dado is not None else rotulo,
+        bgcolor=SUPERFICIE_ELEVADA,
+        border=ft.Border.all(1, BORDA),
+        border_radius=RAIO_CHIP,
+        padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_2, vertical=ESPACAMENTO_1),
+        height=AREA_TOQUE,
+        on_click=ao_clicar,
+    )
+
+
+def marcar_chip(chip, ativo, cor_ativa=TEXTO_SUAVE):
+    chip.border = ft.Border.all(1, cor_ativa if ativo else BORDA)
+
+
+def tratar_erro(ctx, erro, mensagem_generica, destino=None):
+    """Mostra a mensagem do ValueError (regra de negócio) ou uma genérica para outros erros."""
+    mensagem = str(erro) if isinstance(erro, ValueError) and str(erro) else mensagem_generica
+    if destino is None:
+        ctx.avisar(mensagem)
+    else:
+        destino.value = mensagem
+        ctx.page.update()
 
 
 def criar_checkboxes_comodidades(selecionadas=()):
@@ -437,4 +513,26 @@ def skeleton_cartao(largura=None, altura=224):
             ],
             spacing=ESPACAMENTO_2,
         ),
+    )
+
+
+def avatar(nome, foto_url="", tamanho=48):
+    """Foto de perfil redonda; sem foto, mostra as iniciais do nome."""
+    if foto_url:
+        conteudo = ft.Image(
+            src=foto_url, width=tamanho, height=tamanho, fit=ft.BoxFit.COVER,
+            error_content=ft.Icon(ft.Icons.PERSON, color=TEXTO_SUAVE),
+        )
+    else:
+        partes = (nome or "?").split()
+        iniciais = "".join(parte[0] for parte in partes[:2]).upper() or "?"
+        conteudo = ft.Text(iniciais, color=TEXTO_ESCURO, weight="bold", size=tamanho * 0.38)
+    return ft.Container(
+        conteudo,
+        width=tamanho,
+        height=tamanho,
+        border_radius=tamanho / 2,
+        bgcolor=LARANJA,
+        alignment=ft.Alignment(0, 0),
+        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
     )

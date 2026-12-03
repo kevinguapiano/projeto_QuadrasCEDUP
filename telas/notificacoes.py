@@ -1,41 +1,15 @@
-"""Telas da aplicação Quadra Search."""
-
-from ui.tema import ESPACAMENTO_1, ESPACAMENTO_2, ESPACAMENTO_3
-from ui.tema import TAMANHO_TITULO_TELA, TAMANHO_TITULO_CARTAO, TAMANHO_TEXTO, TAMANHO_LEGENDA
-from ui.tema import RAIO_CARTAO, RAIO_CONTROLE, RAIO_CHIP
-
-import math
-import sqlite3
-import urllib.parse
-from datetime import datetime
+"""Lista de notificações da conta; abrir a tela marca todas como lidas."""
 
 import flet as ft
 
-from database import (
-    listar_notificacoes,
-    marcar_todas_notificacoes_lidas,
-)
+from database import listar_notificacoes, marcar_todas_notificacoes_lidas
+from ui.componentes import cartao, estado_vazio, exibir_data_hora
+from ui.tema import ESPACAMENTO_1, ESPACAMENTO_2, FUNDO, TAMANHO_LEGENDA, TAMANHO_TITULO_TELA, TEXTO, TEXTO_SUAVE
 
-from ui.componentes import (
-    cartao,
-    estado_vazio,
-)
-
-from ui.tema import (
-    FUNDO,
-    TEXTO,
-    TEXTO_SUAVE,
-)
 
 def construir_tela_notificacoes(ctx):
-    page = ctx.page
     sessao_usuario = ctx.sessao_usuario
-    estado_busca = ctx.estado_busca
-    dialogo_reserva_aberto = ctx.dialogo_reserva_aberto
-    botao_notificacao_atual = ctx.botao_notificacao_atual
-    reserva_rapida = ctx.reserva_rapida
     navegar = ctx.navegar
-    acoes_appbar = ctx.acoes_appbar
     notificacoes = listar_notificacoes(sessao_usuario["id"])
     marcar_todas_notificacoes_lidas(sessao_usuario["id"])
     controles = []
@@ -53,7 +27,7 @@ def construir_tela_notificacoes(ctx):
                             [
                                 ft.Text(item["titulo"], weight="bold", color=TEXTO),
                                 ft.Text(item["mensagem"], color=TEXTO_SUAVE, size=TAMANHO_LEGENDA),
-                                ft.Text(item["criada_em"], color=TEXTO_SUAVE, size=TAMANHO_LEGENDA),
+                                ft.Text(exibir_data_hora(item["criada_em"]), color=TEXTO_SUAVE, size=TAMANHO_LEGENDA),
                             ],
                             spacing=ESPACAMENTO_1,
                             expand=True,
@@ -61,12 +35,12 @@ def construir_tela_notificacoes(ctx):
                         ft.TextButton(
                             "Abrir",
                             height=48,
-                            on_click=lambda e, rota=item["rota"]: navegar(rota) if rota else None,
+                            on_click=lambda e, rota=item["rota"]: navegar(rota),
+                            visible=bool(item["rota"]),
                         ),
                     ],
                     spacing=ESPACAMENTO_2,
                     run_spacing=ESPACAMENTO_1,
-                    wrap=True,
                 ),
                 padding=ESPACAMENTO_2,
             )
@@ -78,7 +52,7 @@ def construir_tela_notificacoes(ctx):
                 "Você está em dia",
                 "Quando houver atualizações, elas aparecerão aqui.",
                 "Voltar ao app",
-                lambda e: navegar("/home" if sessao_usuario["tipo"] == "jogador" else "/gestor"),
+                lambda e: navegar(ctx.rota_inicial()),
             )
         )
     return ft.View(
@@ -86,7 +60,7 @@ def construir_tela_notificacoes(ctx):
             ft.AppBar(
                 title=ft.Text("Notificações"),
                 bgcolor=ft.Colors.TRANSPARENT,
-                actions=acoes_appbar(),
+                actions=ctx.acoes_appbar(),
             ),
             ft.Container(
                 max_width=900,

@@ -1,27 +1,32 @@
 """Detalhes da quadra, galeria, agenda, avaliações e fluxo de reserva."""
 
 import asyncio
-import sqlite3
 import urllib.parse
-from datetime import datetime, timedelta
 
 import flet as ft
 
 from database import (
     POLITICA_CANCELAMENTO_HORAS,
-    agora_local,
     alternar_favorito,
     listar_avaliacoes,
     listar_favoritos_ids,
+    obter_quadra,
     solicitar_reserva,
 )
-from ui.componentes import cartao, exibir_data, estado_vazio, formatar_preco
+from ui.componentes import (
+    cartao,
+    estado_vazio,
+    exibir_data,
+    exibir_data_hora,
+    formatar_preco,
+    rotulo_dia,
+    selo_confirmacao,
+    tratar_erro,
+)
 from ui.tema import (
-    AMBAR,
     BORDA,
     ESPACAMENTO_1,
     ESPACAMENTO_2,
-    ESPACAMENTO_3,
     FUNDO,
     ICONES_COMODIDADES,
     INDISPONIVEL,
@@ -39,23 +44,39 @@ from ui.tema import (
     TEXTO_ESCURO,
     TEXTO_SUAVE,
     VERDE,
-    VERDE_ESCURO,
 )
 
 
-DIAS_CURTOS = ("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom")
+def _escolher_slot(grade, hora, data=None):
+    """Primeiro slot livre com a hora pedida (e a data, se informada); senão, o primeiro livre."""
+    livres = [(dia, slot) for dia in grade for slot in dia["slots"] if slot["livre"]]
+    exato = next(
+        ((dia, slot) for dia, slot in livres
+         if slot["hora"] == hora and (data is None or dia["data"] == data)),
+        None,
+    )
+    if exato or data is not None:
+        return exato
+    return livres[0] if livres else None
 
 
 def construir_tela_detalhes(ctx, quadra_id):
     page = ctx.page
     sessao_usuario = ctx.sessao_usuario
-    quadra = next((item for item in ctx.quadras if item["id"] == quadra_id), None)
+    eh_jogador = sessao_usuario["tipo"] == "jogador"
+    # Lê do banco para mostrar a disponibilidade atual (outros jogadores podem ter reservado).
+    quadra = obter_quadra(quadra_id)
     if quadra is None:
-        return ft.View([ft.Text("Quadra não encontrada")], route="/home", bgcolor=FUNDO)
+        return ft.View(
+            [ft.AppBar(title=ft.Text("Quadra não encontrada")),
+             estado_vazio(ft.Icons.SEARCH_OFF, "Quadra não encontrada",
+                          "Ela pode ter sido removida pelo gestor.")],
+            route=f"/quadra/{quadra_id}",
+            bgcolor=FUNDO,
+        )
 
     avaliacoes = listar_avaliacoes(quadra_id)
-    media = sum(item["nota"] for item in avaliacoes) / len(avaliacoes) if avaliacoes else 0
-    nota_texto = f"{media:.1f}".replace(".", ",") if avaliacoes else quadra.get("nota", "0,0")
+    nota_texto = quadra["nota"]
     fotos = [
         foto["url"] if isinstance(foto, dict) else foto
         for foto in quadra.get("fotos", [])
@@ -70,62 +91,11 @@ def construir_tela_detalhes(ctx, quadra_id):
         "dia": quadra["grade_horarios"][0]["data"] if quadra["grade_horarios"] else None,
         "hora": None,
     }
-    reserva_rapida = ctx.reserva_rapida
-    selecao_pendente = ctx.selecao_pendente or {}
-    if selecao_pendente.get("quadra_id") == quadra_id:
-        slot_pendente = next(
-            (
-                (dia, slot)
-                for dia in quadra["grade_horarios"]
-                for slot in dia["slots"]
-                if dia["data"] == selecao_pendente.get("data")
-                and slot["hora"] == selecao_pendente.get("hora")
-                and slot["livre"]
-            ),
-            None,
-        )
-        if slot_pendente:
-            selecao.update({"dia": slot_pendente[0]["data"], "hora": slot_pendente[1]["hora"]})
-            reserva_rapida.update({"quadra_id": None, "hora": None})
-        ctx.selecao_pendente = {}
-    if reserva_rapida["quadra_id"] == quadra_id:
-        hora_preferida = reserva_rapida["hora"]
-        slot_preferido = next(
-            (
-                (dia, slot)
-                for dia in quadra["grade_horarios"]
-                for slot in dia["slots"]
-                if slot["livre"] and slot["hora"] == hora_preferida
-            ),
-            None,
-        )
-        if slot_preferido is None:
-            slot_preferido = next(
-                (
-                    (dia, slot)
-                    for dia in quadra["grade_horarios"]
-                    for slot in dia["slots"]
-                    if slot["livre"]
-                ),
-                None,
-            )
-        if slot_preferido:
-            selecao.update({"dia": slot_preferido[0]["data"], "hora": slot_preferido[1]["hora"]})
-        reserva_rapida.update({"quadra_id": None, "hora": None})
-
-    def rotulo_dia(data):
-        if not data:
-            return "Escolha um dia"
-        hoje = agora_local().date()
-        try:
-            dia = datetime.strptime(data, "%Y-%m-%d").date()
-        except ValueError:
-            return exibir_data(data)
-        if dia == hoje:
-            return "Hoje"
-        if dia == hoje + timedelta(days=1):
-            return "Amanhã"
-        return f"{DIAS_CURTOS[dia.weekday()]} {dia:%d/%m}"
+    pre_selecao, ctx.pre_selecao = ctx.pre_selecao, {}
+    if pre_selecao.get("quadra_id") == quadra_id:
+        escolhido = _escolher_slot(quadra["grade_horarios"], pre_selecao.get("hora"), pre_selecao.get("data"))
+        if escolhido:
+            selecao.update({"dia": escolhido[0]["data"], "hora": escolhido[1]["hora"]})
 
     foto_largura = min(920, max(280, (page.width or 960) - 40))
     carrossel_fotos = ft.Row(
@@ -201,28 +171,7 @@ def construir_tela_detalhes(ctx, quadra_id):
         )
 
     confirmacao_automatica = bool(quadra.get("confirmacao_automatica"))
-    selo_confirmacao = ft.Container(
-        content=ft.Row(
-            [
-                ft.Icon(
-                    ft.Icons.CHECK_CIRCLE if confirmacao_automatica else ft.Icons.SCHEDULE,
-                    color=VERDE if confirmacao_automatica else AMBAR,
-                    size=18,
-                ),
-                ft.Text(
-                    "Confirmação imediata" if confirmacao_automatica else "Sujeita à aprovação",
-                    color=VERDE if confirmacao_automatica else AMBAR,
-                    size=TAMANHO_LEGENDA,
-                    weight="bold",
-                ),
-            ],
-            spacing=ESPACAMENTO_1,
-        ),
-        bgcolor=VERDE_ESCURO if confirmacao_automatica else SUPERFICIE_ELEVADA,
-        border=ft.Border.all(1, VERDE if confirmacao_automatica else AMBAR),
-        border_radius=RAIO_CONTROLE,
-        padding=ESPACAMENTO_1,
-    )
+    selo_confirmacao_topo = selo_confirmacao(confirmacao_automatica)
 
     favorito_ativo = {"valor": quadra_id in set(listar_favoritos_ids(sessao_usuario["id"]))}
 
@@ -277,7 +226,7 @@ def construir_tela_detalhes(ctx, quadra_id):
         color=TEXTO_SUAVE,
         size=TAMANHO_TEXTO,
         weight="bold",
-        max_lines=1,
+        max_lines=2,
     )
     botao_reservar = ft.FilledButton(
         "Reservar" if confirmacao_automatica else "Solicitar horário",
@@ -287,24 +236,21 @@ def construir_tela_detalhes(ctx, quadra_id):
         on_click=lambda e: abrir_confirmacao(),
     )
 
-    def atualizar_resumo_selecao():
+    valor_total = quadra["preco_hora"] * quadra["duracao_slot"] / 60
+
+    def atualizar_resumo_selecao(atualizar=True):
         if selecao["dia"] and selecao["hora"]:
-            valor_total = quadra["preco_hora"] * quadra["duracao_slot"] / 60
             resumo_selecao.value = (
                 f"{rotulo_dia(selecao['dia'])} · {selecao['hora']} · {formatar_preco(valor_total)}"
             )
-            botao_reservar.disabled = sessao_usuario["tipo"] != "jogador"
+            botao_reservar.disabled = not eh_jogador
         else:
             resumo_selecao.value = "Escolha um horário disponível"
             botao_reservar.disabled = True
-        page.update()
+        if atualizar:
+            page.update()
 
-    if selecao["dia"] and selecao["hora"]:
-        total_inicial = quadra["preco_hora"] * quadra["duracao_slot"] / 60
-        resumo_selecao.value = (
-            f"{rotulo_dia(selecao['dia'])} · {selecao['hora']} · {formatar_preco(total_inicial)}"
-        )
-        botao_reservar.disabled = sessao_usuario["tipo"] != "jogador"
+    atualizar_resumo_selecao(atualizar=False)
 
     def selecionar_dia(data):
         selecao["dia"] = data
@@ -326,8 +272,8 @@ def construir_tela_detalhes(ctx, quadra_id):
                 ft.Container(
                     content=ft.Column(
                         [
-                            ft.Text(rotulo_dia(dia["data"]), color=TEXTO_ESCURO if ativo else TEXTO, weight="bold"),
-                            ft.Text(exibir_data(dia["data"]), color=TEXTO_ESCURO if ativo else TEXTO_SUAVE, size=TAMANHO_LEGENDA),
+                            ft.Text(rotulo_dia(dia["data"], separador="\n"), color=TEXTO_ESCURO if ativo else TEXTO,
+                                    weight="bold", text_align=ft.TextAlign.CENTER),
                         ],
                         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                         spacing=ESPACAMENTO_1,
@@ -336,8 +282,7 @@ def construir_tela_detalhes(ctx, quadra_id):
                     border=ft.Border.all(1, LARANJA if ativo else BORDA),
                     border_radius=RAIO_CONTROLE,
                     padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_2, vertical=ESPACAMENTO_1),
-                    on_click=lambda e, data=dia["data"]: selecionar_dia(data)
-                    if sessao_usuario["tipo"] == "jogador" else None,
+                    on_click=lambda e, data=dia["data"]: selecionar_dia(data),
                 )
             )
         dia_selecionado = next(
@@ -378,7 +323,7 @@ def construir_tela_detalhes(ctx, quadra_id):
                         border_radius=RAIO_CONTROLE,
                         tooltip=f"{slot['hora']} · {'Livre' if slot['livre'] else 'Indisponível'}",
                         on_click=lambda e, hora=slot["hora"], livre=slot["livre"]:
-                        selecionar_horario(hora) if livre and sessao_usuario["tipo"] == "jogador" else None,
+                        selecionar_horario(hora) if livre and eh_jogador else None,
                     )
                 )
             grupos_horarios.controls.append(
@@ -398,22 +343,20 @@ def construir_tela_detalhes(ctx, quadra_id):
             )
 
     def abrir_confirmacao():
-        if sessao_usuario["tipo"] != "jogador" or not selecao["dia"] or not selecao["hora"]:
+        if not eh_jogador or not selecao["dia"] or not selecao["hora"]:
             return
         dia_escolhido = next(
-            dia for dia in quadra["grade_horarios"] if dia["data"] == selecao["dia"]
+            (dia for dia in quadra["grade_horarios"] if dia["data"] == selecao["dia"]), None
         )
         slot_escolhido = next(
-            (slot for slot in dia_escolhido["slots"] if slot["hora"] == selecao["hora"]),
+            (slot for slot in (dia_escolhido or {}).get("slots", []) if slot["hora"] == selecao["hora"]),
             None,
         )
         if slot_escolhido is None or not slot_escolhido["livre"]:
-            page.snack_bar = ft.SnackBar(ft.Text("Este horário não está mais disponível."))
-            page.snack_bar.open = True
-            page.update()
+            ctx.avisar("Este horário não está mais disponível.")
             return
 
-        total = quadra["preco_hora"] * quadra["duracao_slot"] / 60
+        total = valor_total
         quantidade_jogadores = ft.Dropdown(
             label="Quantos jogadores?",
             value="10",
@@ -478,57 +421,34 @@ def construir_tela_detalhes(ctx, quadra_id):
                     selecao["hora"],
                     int(quantidade_jogadores.value or "10"),
                 )
-            except ValueError:
-                page.pop_dialog()
-                page.snack_bar = ft.SnackBar(ft.Text("Confira a quantidade de jogadores e tente novamente."))
-                page.snack_bar.open = True
-                page.update()
-                return
-            except sqlite3.Error:
-                page.pop_dialog()
-                page.snack_bar = ft.SnackBar(ft.Text("Não foi possível enviar a reserva. Tente novamente."))
-                page.snack_bar.open = True
-                page.update()
-                return
-            except Exception:
-                page.pop_dialog()
-                page.snack_bar = ft.SnackBar(ft.Text("Não foi possível concluir a solicitação. Tente novamente."))
-                page.snack_bar.open = True
-                page.update()
+            except Exception as erro:
+                ctx.fechar_dialogo()
+                tratar_erro(ctx, erro, "Não foi possível enviar a reserva. Tente novamente.")
                 return
             finally:
                 em_envio["valor"] = False
-                enviar.disabled = False
-                cancelar.disabled = False
-                progresso.visible = texto_progresso.visible = linha_progresso.visible = False
 
-            page.pop_dialog()
+            ctx.fechar_dialogo()
             if resultado is None:
-                slot_escolhido["livre"] = False
-                page.snack_bar = ft.SnackBar(ft.Text("Este horário não está mais disponível."))
+                ctx.avisar("Este horário não está mais disponível.")
             else:
-                _, imediata = resultado
-                slot_escolhido["livre"] = False
-                page.snack_bar = ft.SnackBar(
-                    ft.Text(
-                        "Reserva confirmada automaticamente."
-                        if imediata
-                        else "Solicitação enviada. Aguardando aprovação do gestor."
-                    )
+                ctx.avisar(
+                    "Reserva confirmada automaticamente."
+                    if resultado[1]
+                    else "Solicitação enviada. Aguardando aprovação do gestor."
                 )
-            page.snack_bar.open = True
-            ctx.reconstruir_rota(page.route)
+            ctx.reconstruir_rota()
 
         enviar.on_click = enviar_reserva
-        cancelar.on_click = lambda e: page.pop_dialog()
-        page.show_dialog(
+        cancelar.on_click = lambda e: ctx.fechar_dialogo()
+        ctx.abrir_dialogo(
             ft.AlertDialog(
                 modal=True,
                 title=ft.Text("Confirmar reserva" if confirmacao_automatica else "Solicitar reserva"),
                 content=ft.Column(
                     [
                         ft.Text(
-                            f"{quadra['nome']}\n{rotulo_dia(selecao['dia'])}, {exibir_data(selecao['dia'])} · {selecao['hora']}\n"
+                            f"{quadra['nome']}\n{rotulo_dia(selecao['dia']).split()[0]}, {exibir_data(selecao['dia'])} · {selecao['hora']}\n"
                             f"Duração: {quadra['duracao_slot']} minutos\nTotal: {formatar_preco(total)}",
                             color=TEXTO,
                             size=TAMANHO_TEXTO,
@@ -568,8 +488,6 @@ def construir_tela_detalhes(ctx, quadra_id):
             grupos_horarios,
         ],
         spacing=ESPACAMENTO_2,
-        scroll=ft.ScrollMode.AUTO,
-        expand=True,
     )
 
     url_maps = "https://www.google.com/maps/search/?api=1&query=" + urllib.parse.quote(quadra["endereco"])
@@ -587,11 +505,6 @@ def construir_tela_detalhes(ctx, quadra_id):
         for nome in quadra.get("comodidades", [])
         if nome in ICONES_COMODIDADES
     ]
-    selo_texto = ft.Text(
-        "Confirmação imediata" if confirmacao_automatica else "Sujeita à aprovação",
-        color=VERDE if confirmacao_automatica else AMBAR,
-        weight="bold",
-    )
     aba_sobre = ft.Column(
         [
             ft.Text("Sobre a quadra", size=TAMANHO_TITULO_CARTAO, color=TEXTO, weight="bold"),
@@ -603,11 +516,7 @@ def construir_tela_detalhes(ctx, quadra_id):
                 color=TEXTO_SUAVE,
             ),
             ft.Text(f"{formatar_preco(quadra['preco_hora'])} por hora", color=LARANJA, weight="bold"),
-            ft.Row(
-                [ft.Icon(ft.Icons.CHECK_CIRCLE if confirmacao_automatica else ft.Icons.SCHEDULE,
-                         color=VERDE if confirmacao_automatica else AMBAR), selo_texto],
-                spacing=ESPACAMENTO_1,
-            ),
+            ft.Row([selo_confirmacao(confirmacao_automatica)]),
             ft.Text("Comodidades", size=TAMANHO_TITULO_CARTAO, color=TEXTO, weight="bold"),
             ft.Row(
                 comodidades or [ft.Text("Nenhuma comodidade informada.", color=TEXTO_SUAVE)],
@@ -625,8 +534,6 @@ def construir_tela_detalhes(ctx, quadra_id):
             ),
         ],
         spacing=ESPACAMENTO_2,
-        scroll=ft.ScrollMode.AUTO,
-        expand=True,
     )
 
     comentarios = [
@@ -638,10 +545,9 @@ def construir_tela_detalhes(ctx, quadra_id):
                             ft.Text(item["jogador"], color=TEXTO, weight="bold", expand=True),
                             ft.Text(f"★ {item['nota']}/5", color=TEXTO_SUAVE, weight="bold"),
                         ],
-                        wrap=True,
                     ),
                     ft.Text(item["comentario"] or "Sem comentário.", color=TEXTO_SUAVE, size=TAMANHO_TEXTO),
-                    ft.Text(item["criada_em"], color=TEXTO_SUAVE, size=TAMANHO_LEGENDA),
+                    ft.Text(exibir_data_hora(item["criada_em"]), color=TEXTO_SUAVE, size=TAMANHO_LEGENDA),
                 ],
                 spacing=ESPACAMENTO_1,
             ),
@@ -671,9 +577,15 @@ def construir_tela_detalhes(ctx, quadra_id):
             ]),
         ],
         spacing=ESPACAMENTO_2,
-        scroll=ft.ScrollMode.AUTO,
-        expand=True,
     )
+
+    # Sem TabBarView: ele exige altura fixa, o que no celular sobrava ~130 px para os horários.
+    abas = [aba_horarios, aba_sobre, aba_avaliacoes]
+    corpo_aba = ft.Container(content=abas[0])
+
+    def trocar_aba(e):
+        corpo_aba.content = abas[e.control.selected_index]
+        corpo_aba.update()
 
     tabs = ft.Tabs(
         content=ft.Column(
@@ -689,17 +601,13 @@ def construir_tela_detalhes(ctx, quadra_id):
                     unselected_label_color=TEXTO_SUAVE,
                     divider_color=BORDA,
                 ),
-                ft.TabBarView(
-                    controls=[aba_horarios, aba_sobre, aba_avaliacoes],
-                    expand=True,
-                ),
+                corpo_aba,
             ],
-            expand=True,
             spacing=ESPACAMENTO_1,
         ),
         length=3,
         selected_index=0,
-        expand=True,
+        on_change=trocar_aba,
     )
 
     rodape = None
@@ -721,8 +629,7 @@ def construir_tela_detalhes(ctx, quadra_id):
                         ),
                         botao_reservar,
                     ],
-                    wrap=True,
-                    run_spacing=ESPACAMENTO_1,
+                    # Sem wrap: dentro de um Row com wrap, filhos com expand quebram o layout.
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 max_width=960,
@@ -734,26 +641,25 @@ def construir_tela_detalhes(ctx, quadra_id):
             ft.AppBar(
                 title=ft.Text("Detalhes da quadra"),
                 bgcolor=ft.Colors.TRANSPARENT,
-                actions=[*ctx.acoes_appbar(), botao_favorito],
+                actions=ctx.acoes_appbar(),
             ),
             ft.Container(
                 max_width=960,
-                expand=True,
                 alignment=ft.Alignment(0, 0),
                 content=ft.Column(
                     [
                         carrossel_fotos,
                         pontos_paginacao,
-                        ft.Row([resumo_topo, selo_confirmacao], wrap=True, run_spacing=ESPACAMENTO_1),
+                        ft.Row([resumo_topo, selo_confirmacao_topo], wrap=True, run_spacing=ESPACAMENTO_1),
                         tabs,
                     ],
-                    expand=True,
                     spacing=ESPACAMENTO_2,
                 ),
             ),
         ],
         route=f"/quadra/{quadra_id}",
         bottom_appbar=rodape,
+        scroll=ft.ScrollMode.AUTO,
         padding=ESPACAMENTO_2,
         bgcolor=FUNDO,
         horizontal_alignment=ft.CrossAxisAlignment.CENTER,

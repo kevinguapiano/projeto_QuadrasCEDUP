@@ -1,13 +1,7 @@
-"""Telas da aplicação Quadra Search."""
-
-from ui.tema import ESPACAMENTO_1, ESPACAMENTO_2, ESPACAMENTO_3
-from ui.tema import TAMANHO_TITULO_TELA, TAMANHO_TITULO_CARTAO, TAMANHO_TEXTO, TAMANHO_LEGENDA
-from ui.tema import RAIO_CARTAO, RAIO_CONTROLE, RAIO_CHIP
+"""Reservas do jogador: próximas partidas, histórico, cancelamento e avaliação."""
 
 import asyncio
-import sqlite3
-import urllib.parse
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import flet as ft
 
@@ -16,43 +10,54 @@ from database import (
     agora_local,
     avaliar_reserva as avaliar_reserva_db,
     cancelar_reserva as cancelar_reserva_db,
+    codigo_do_racha,
+    inicio_horario,
+    listar_rachas_jogador,
     listar_reservas_jogador,
 )
-
 from ui.componentes import (
     botao_principal,
-    cartao,
     campo_formulario,
-    formatar_preco,
-    exibir_data,
     estado_vazio,
+    formatar_preco,
+    link_whatsapp,
+    numero_whatsapp,
+    rotulo_dia,
     skeleton_cartao,
+    tratar_erro,
 )
-
 from ui.tema import (
     AMBAR,
     AREA_TOQUE,
     BORDA,
+    ESPACAMENTO_1,
+    ESPACAMENTO_2,
+    FUNDO,
+    LARANJA,
+    RAIO_CARTAO,
+    RAIO_CHIP,
+    RAIO_CONTROLE,
     SUPERFICIE,
     SUPERFICIE_ELEVADA,
-    FUNDO,
+    TAMANHO_LEGENDA,
+    TAMANHO_TEXTO,
+    TAMANHO_TITULO_CARTAO,
+    TAMANHO_TITULO_TELA,
     TEXTO,
     TEXTO_ESCURO,
     TEXTO_SUAVE,
     VERDE,
     VERMELHO_SUAVE,
-    LARANJA,
 )
+
+
+def _inicio(reserva):
+    return inicio_horario(reserva["data"], reserva["hora"])
+
 
 def abrir_dialogo_avaliacao(ctx, reserva):
     page = ctx.page
     sessao_usuario = ctx.sessao_usuario
-    estado_busca = ctx.estado_busca
-    dialogo_reserva_aberto = ctx.dialogo_reserva_aberto
-    botao_notificacao_atual = ctx.botao_notificacao_atual
-    reserva_rapida = ctx.reserva_rapida
-    navegar = ctx.navegar
-    acoes_appbar = ctx.acoes_appbar
     selecao_nota = {"valor": 0}
     campo_comentario = campo_formulario(
         "Comentário (opcional)", multiline=True, min_lines=3, max_lines=5
@@ -97,40 +102,25 @@ def abrir_dialogo_avaliacao(ctx, reserva):
                 selecao_nota["valor"],
                 campo_comentario.value or "",
             )
-        except ValueError as erro:
-            botao_enviar.disabled = False
-            progresso_avaliacao.visible = False
-            erro_avaliacao.value = "Não foi possível enviar a avaliação. Confira se a reserva já foi concluída."
-            page.update()
-            return
-        except sqlite3.Error:
-            botao_enviar.disabled = False
-            progresso_avaliacao.visible = False
-            erro_avaliacao.value = "Não foi possível salvar sua avaliação. Tente novamente."
-            page.update()
-            return
-        except Exception:
-            botao_enviar.disabled = False
-            progresso_avaliacao.visible = False
-            erro_avaliacao.value = "Não foi possível concluir a avaliação. Tente novamente."
-            page.update()
-            return
+        except Exception as erro:
+            sucesso, falha = False, erro
+        else:
+            falha = None
         if not sucesso:
             botao_enviar.disabled = False
             progresso_avaliacao.visible = False
-            erro_avaliacao.value = "Esta reserva não está mais disponível para avaliação."
-            page.update()
+            tratar_erro(
+                ctx, falha or ValueError("Esta reserva não está mais disponível para avaliação."),
+                "Não foi possível salvar sua avaliação. Tente novamente.", erro_avaliacao,
+            )
             return
-        ctx.recarregar_quadras()
-        ctx.reservas_jogador_cache.pop(sessao_usuario["id"], None)
-        page.pop_dialog()
-        page.snack_bar = ft.SnackBar(ft.Text("Avaliação enviada. Obrigado pelo comentário!"))
-        page.snack_bar.open = True
+        ctx.fechar_dialogo()
+        ctx.avisar("Avaliação enviada. Obrigado pelo comentário!")
         ctx.reconstruir_rota()
 
     progresso_avaliacao = ft.ProgressRing(visible=False, width=18, height=18, color=LARANJA, stroke_width=2)
     botao_enviar = botao_principal("Enviar avaliação", enviar_avaliacao, ft.Icons.SEND, largura=190)
-    page.show_dialog(
+    ctx.abrir_dialogo(
         ft.AlertDialog(
             modal=True,
             title=ft.Text(f"Avaliar {reserva['quadra']}"),
@@ -148,62 +138,40 @@ def abrir_dialogo_avaliacao(ctx, reserva):
                 spacing=ESPACAMENTO_2,
             ),
             actions=[
-                ft.OutlinedButton("Cancelar", height=48, on_click=lambda e: page.pop_dialog()),
+                ft.OutlinedButton("Cancelar", height=48, on_click=lambda e: ctx.fechar_dialogo()),
                 botao_enviar,
             ],
         )
     )
 
-def construir_tela_minhas_reservas(ctx):
+def construir_tela_minhas_reservas(ctx, reservas=None, rachas=None):
+    """Sem `reservas`, mostra o carregamento e busca a lista atual no banco.
+
+    A lista não fica em cache: assim, novas reservas e respostas do gestor sempre aparecem.
+    """
     page = ctx.page
     sessao_usuario = ctx.sessao_usuario
     navegar = ctx.navegar
     agora = agora_local()
-    cache_reservas = getattr(ctx, "reservas_jogador_cache", {})
-    carregando = sessao_usuario["id"] not in cache_reservas
-    reservas = cache_reservas.get(sessao_usuario["id"], [])
-
-    def inicio_reserva(reserva):
-        try:
-            return datetime.strptime(
-                f"{reserva['data']} {reserva['hora']}", "%Y-%m-%d %H:%M"
-            ).replace(tzinfo=agora.tzinfo)
-        except (TypeError, ValueError):
-            return None
+    geracao = ctx.geracao_carregamento
+    carregando = reservas is None
+    reservas = reservas or []
+    rachas = rachas or []
 
     proximas = []
     historico = []
     for reserva in reservas:
-        inicio = inicio_reserva(reserva)
-        if (
-            reserva["status"] in ("pendente", "aceita")
-            and inicio is not None
-            and inicio > agora
-        ):
+        inicio = _inicio(reserva)
+        if reserva["status"] in ("pendente", "aceita") and inicio is not None and inicio > agora:
             proximas.append(reserva)
         else:
             historico.append(reserva)
-    proximas.sort(key=lambda item: inicio_reserva(item) or datetime.max.replace(tzinfo=agora.tzinfo))
-    historico.sort(
-        key=lambda item: inicio_reserva(item) or datetime.min.replace(tzinfo=agora.tzinfo),
-        reverse=True,
-    )
-
-    def rotulo_data(data):
-        try:
-            dia = datetime.strptime(data, "%Y-%m-%d").date()
-        except (TypeError, ValueError):
-            return exibir_data(data)
-        hoje = agora_local().date()
-        if dia == hoje:
-            return "Hoje"
-        if dia == hoje + timedelta(days=1):
-            return "Amanhã"
-        return dia.strftime("%d/%m")
+    proximas.sort(key=lambda item: _inicio(item) or datetime.max.replace(tzinfo=agora.tzinfo))
+    historico.sort(key=lambda item: _inicio(item) or datetime.min.replace(tzinfo=agora.tzinfo), reverse=True)
 
     def texto_contagem(reserva, instante=None):
         instante = instante or agora_local()
-        inicio = inicio_reserva(reserva)
+        inicio = _inicio(reserva)
         if inicio is None:
             return ""
         minutos = max(0, int((inicio - instante).total_seconds() // 60))
@@ -217,29 +185,23 @@ def construir_tela_minhas_reservas(ctx):
 
     def pedir_cancelamento(reserva):
         def confirmar(e):
-            page.pop_dialog()
+            ctx.fechar_dialogo()
             try:
                 sucesso, mensagem = cancelar_reserva_db(reserva["id"], sessao_usuario["id"])
-            except sqlite3.Error:
-                sucesso = False
-                mensagem = "Não foi possível cancelar a reserva. Tente novamente."
-            page.snack_bar = ft.SnackBar(ft.Text(mensagem))
-            page.snack_bar.open = True
+            except Exception:
+                sucesso, mensagem = False, "Não foi possível cancelar a reserva. Tente novamente."
+            ctx.avisar(mensagem)
             if sucesso:
-                ctx.recarregar_quadras()
-                ctx.reservas_jogador_cache.pop(sessao_usuario["id"], None)
                 ctx.reconstruir_rota()
-            else:
-                page.update()
 
-        page.show_dialog(
+        ctx.abrir_dialogo(
             ft.AlertDialog(
                 modal=True,
                 title=ft.Text("Cancelar esta reserva?"),
                 content=ft.Column(
                     [
                         ft.Text(
-                            f"{reserva['quadra']} · {rotulo_data(reserva['data'])} às {reserva['hora']}"
+                            f"{reserva['quadra']} · {rotulo_dia(reserva['data'])} às {reserva['hora']}"
                         ),
                         ft.Container(
                             content=ft.Text(
@@ -258,7 +220,7 @@ def construir_tela_minhas_reservas(ctx):
                     spacing=ESPACAMENTO_2,
                 ),
                 actions=[
-                    ft.OutlinedButton("Voltar", height=AREA_TOQUE, on_click=lambda e: page.pop_dialog()),
+                    ft.OutlinedButton("Voltar", height=AREA_TOQUE, on_click=lambda e: ctx.fechar_dialogo()),
                     ft.FilledButton(
                         "Cancelar reserva",
                         height=AREA_TOQUE,
@@ -271,6 +233,46 @@ def construir_tela_minhas_reservas(ctx):
         )
 
     controles_contagem = []
+
+    async def abrir_racha(reserva):
+        try:
+            codigo = await asyncio.to_thread(codigo_do_racha, reserva["id"], sessao_usuario["id"])
+        except Exception as erro:
+            tratar_erro(ctx, erro, "Não foi possível abrir o racha.")
+            return
+        navegar(f"/racha/{codigo}")
+
+    def cartao_racha(racha):
+        return ft.Container(
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Icon(ft.Icons.GROUPS, color=LARANJA),
+                            ft.Text(f"Racha de {racha['dono_nome']}", color=TEXTO_SUAVE, size=TAMANHO_LEGENDA, expand=True),
+                        ],
+                        spacing=ESPACAMENTO_1,
+                    ),
+                    ft.Text(racha["quadra"], color=TEXTO, size=TAMANHO_TITULO_CARTAO, weight="bold"),
+                    ft.Text(f"{rotulo_dia(racha['data'])} · {racha['hora']}", color=TEXTO, weight="bold"),
+                    ft.Text(
+                        f"{formatar_preco(racha['valor_por_pessoa'])} por pessoa · {racha['pessoas']} no racha",
+                        color=LARANJA, size=TAMANHO_LEGENDA,
+                    ),
+                    ft.Row(
+                        [ft.OutlinedButton(
+                            "Ver racha", icon=ft.Icons.ARROW_FORWARD, height=AREA_TOQUE,
+                            on_click=lambda e, codigo=racha["codigo_racha"]: navegar(f"/racha/{codigo}"),
+                        )],
+                    ),
+                ],
+                spacing=ESPACAMENTO_1,
+            ),
+            padding=ESPACAMENTO_2,
+            bgcolor=SUPERFICIE,
+            border=ft.Border.all(1, LARANJA),
+            border_radius=RAIO_CARTAO,
+        )
 
     def criar_cartao(reserva, proxima):
         status = reserva["status"]
@@ -295,7 +297,7 @@ def construir_tela_minhas_reservas(ctx):
             if jogadores and int(jogadores) > 0
             else None
         )
-        data_reserva = rotulo_data(reserva["data"])
+        data_reserva = rotulo_dia(reserva["data"])
         acoes = [
             ft.OutlinedButton(
                 "Ver quadra",
@@ -308,46 +310,33 @@ def construir_tela_minhas_reservas(ctx):
                 icon=ft.Icons.REPLAY,
                 height=AREA_TOQUE,
                 on_click=lambda e, q_id=reserva["quadra_id"], hora=reserva["hora"]:
-                ctx.reservar_novamente(q_id, hora),
+                ctx.abrir_quadra(q_id, hora=hora),
             ),
         ]
 
-        telefone = "".join(ch for ch in (reserva.get("gestor_telefone") or "") if ch.isdigit())
-        if telefone and not telefone.startswith("55"):
-            telefone = "55" + telefone
-        mensagem_gestor = urllib.parse.quote(
+        tem_telefone = numero_whatsapp(reserva.get("gestor_telefone"))
+        mensagem_gestor = (
             f"Olá {reserva.get('gestor_nome') or 'gestor'}, quero falar sobre minha reserva "
-            f"na quadra {reserva['quadra']} em {data_reserva} às {reserva['hora']}.",
-            safe="",
-        )
-        destino_gestor = (
-            f"https://wa.me/{telefone}?text={mensagem_gestor}"
-            if telefone
-            else f"https://wa.me/?text={mensagem_gestor}"
+            f"na quadra {reserva['quadra']} em {data_reserva} às {reserva['hora']}."
         )
         acoes.append(
             ft.OutlinedButton(
                 "WhatsApp gestor",
                 icon=ft.Icons.CHAT,
                 height=AREA_TOQUE,
-                url=destino_gestor,
-                disabled=not bool(telefone),
-                tooltip=None if telefone else "O gestor ainda não cadastrou um telefone.",
+                url=link_whatsapp(mensagem_gestor, reserva.get("gestor_telefone")) if tem_telefone else None,
+                disabled=not tem_telefone,
+                tooltip=None if tem_telefone else "O gestor ainda não cadastrou um telefone.",
             )
         )
 
         if proxima:
-            convite = urllib.parse.quote(
-                f"Bora jogar! Quadra {reserva['quadra']}, dia {data_reserva} às {reserva['hora']}. "
-                f"Dá {formatar_preco(valor_por_pessoa or reserva['valor_total'])} por pessoa. Confirma aí!",
-                safe="",
-            )
             acoes.append(
                 ft.OutlinedButton(
-                    "Convidar amigos",
-                    icon=ft.Icons.SHARE,
+                    "Rachar valor",
+                    icon=ft.Icons.GROUPS,
                     height=AREA_TOQUE,
-                    url=f"https://wa.me/?text={convite}",
+                    on_click=lambda e, item=reserva: page.run_task(abrir_racha, item),
                 )
             )
             if status in ("pendente", "aceita"):
@@ -390,7 +379,6 @@ def construir_tela_minhas_reservas(ctx):
                         padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_2, vertical=ESPACAMENTO_1),
                     ),
                 ],
-                wrap=True,
                 run_spacing=ESPACAMENTO_1,
             ),
             ft.Row(
@@ -409,7 +397,16 @@ def construir_tela_minhas_reservas(ctx):
                 size=TAMANHO_TEXTO,
             ),
         ]
-        if valor_por_pessoa is not None:
+        confirmados = reserva.get("racha_confirmados") or 0
+        if confirmados:
+            pessoas = confirmados + 1
+            itens.append(
+                ft.Text(
+                    f"Racha: {pessoas} pessoas · {formatar_preco(reserva['valor_total'] / pessoas)} cada",
+                    color=LARANJA, size=TAMANHO_LEGENDA, weight="bold",
+                )
+            )
+        elif valor_por_pessoa is not None:
             itens.append(
                 ft.Text(
                     f"{formatar_preco(valor_por_pessoa)} por pessoa · {jogadores} jogadores",
@@ -432,14 +429,13 @@ def construir_tela_minhas_reservas(ctx):
 
         conteudo = ft.Container(
             content=ft.Column(itens, spacing=ESPACAMENTO_2),
-            padding=ESPACAMENTO_2,
-            expand=True,
+            padding=ft.Padding.only(left=8 + ESPACAMENTO_2, top=ESPACAMENTO_2, right=ESPACAMENTO_2, bottom=ESPACAMENTO_2),
         )
+        # Faixa colorida à esquerda com a altura do cartão. Um Row com STRETCH dentro de
+        # uma lista rolável tem altura infinita e o Flutter não desenhava os cartões.
         return ft.Container(
-            content=ft.Row(
-                [ft.Container(width=8, bgcolor=faixa), conteudo],
-                spacing=0,
-                vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+            content=ft.Stack(
+                [conteudo, ft.Container(width=8, bgcolor=faixa, left=0, top=0, bottom=0)],
             ),
             bgcolor=SUPERFICIE,
             border=ft.Border.all(1, BORDA),
@@ -452,8 +448,6 @@ def construir_tela_minhas_reservas(ctx):
             return ft.Column(
                 [skeleton_cartao(altura=224) for _ in range(2)],
                 spacing=ESPACAMENTO_2,
-                scroll=ft.ScrollMode.AUTO,
-                expand=True,
             )
         if not lista:
             return ft.Column(
@@ -466,14 +460,10 @@ def construir_tela_minhas_reservas(ctx):
                         lambda e: navegar("/home"),
                     )
                 ],
-                scroll=ft.ScrollMode.AUTO,
-                expand=True,
             )
         return ft.Column(
             [criar_cartao(reserva, proxima) for reserva in lista],
             spacing=ESPACAMENTO_2,
-            scroll=ft.ScrollMode.AUTO,
-            expand=True,
         )
 
     aba_proximas = conteudo_aba(
@@ -482,12 +472,26 @@ def construir_tela_minhas_reservas(ctx):
         "Nenhuma reserva próxima",
         "Encontre uma quadra e planeje sua próxima partida.",
     )
+    if rachas and not carregando:
+        aba_proximas.controls[:0] = [
+            ft.Text("Rachas em que você entrou", color=TEXTO, weight="bold"),
+            *[cartao_racha(racha) for racha in rachas],
+            ft.Text("Suas reservas", color=TEXTO, weight="bold"),
+        ]
     aba_historico = conteudo_aba(
         historico,
         False,
         "Seu histórico está vazio",
         "Suas partidas passadas e reservas encerradas aparecerão aqui.",
     )
+    # Sem TabBarView (exige altura fixa): a aba troca o conteúdo e a página inteira rola.
+    abas = [aba_proximas, aba_historico]
+    corpo_aba = ft.Container(content=abas[0])
+
+    def trocar_aba(e):
+        corpo_aba.content = abas[e.control.selected_index]
+        corpo_aba.update()
+
     tabs = ft.Tabs(
         content=ft.Column(
             [
@@ -501,28 +505,26 @@ def construir_tela_minhas_reservas(ctx):
                     unselected_label_color=TEXTO_SUAVE,
                     divider_color=BORDA,
                 ),
-                ft.TabBarView(controls=[aba_proximas, aba_historico], expand=True),
+                corpo_aba,
             ],
             spacing=ESPACAMENTO_1,
-            expand=True,
         ),
         length=2,
         selected_index=0,
-        expand=True,
+        on_change=trocar_aba,
     )
 
+    def tela_ainda_ativa():
+        return page.route == "/minhas-reservas" and geracao == ctx.geracao_carregamento
+
     async def atualizar_contagens():
-        while page.route == "/minhas-reservas":
+        # Uma única tarefa por tela: ao reconstruir a rota, a geração muda e este laço termina.
+        while True:
             await asyncio.sleep(60)
-            if page.route != "/minhas-reservas":
+            if not tela_ainda_ativa():
                 return
             instante = agora_local()
-            if any(
-                inicio_reserva(reserva) is not None
-                and inicio_reserva(reserva) <= instante
-                for reserva, _controle in controles_contagem
-            ):
-                ctx.reservas_jogador_cache.pop(sessao_usuario["id"], None)
+            if any((_inicio(reserva) or instante) <= instante for reserva, _ in controles_contagem):
                 ctx.reconstruir_rota()
                 return
             for reserva, controle in controles_contagem:
@@ -541,7 +543,6 @@ def construir_tela_minhas_reservas(ctx):
             ),
             ft.Container(
                 max_width=960,
-                expand=True,
                 content=ft.Column(
                     [
                         ft.Text("Sua agenda de jogo", size=TAMANHO_TITULO_TELA, weight="bold", color=TEXTO),
@@ -556,11 +557,11 @@ def construir_tela_minhas_reservas(ctx):
                         tabs,
                     ],
                     spacing=ESPACAMENTO_2,
-                    expand=True,
                 ),
             ),
         ],
         route="/minhas-reservas",
+        scroll=ft.ScrollMode.AUTO,
         padding=ESPACAMENTO_2,
         bgcolor=FUNDO,
         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
@@ -569,18 +570,16 @@ def construir_tela_minhas_reservas(ctx):
     if carregando:
         async def carregar_reservas():
             await asyncio.sleep(0.05)
-            if page.route != "/minhas-reservas":
+            if not tela_ainda_ativa():
                 return
             try:
-                ctx.reservas_jogador_cache[sessao_usuario["id"]] = await asyncio.to_thread(
-                    listar_reservas_jogador, sessao_usuario["id"]
-                )
-            except sqlite3.Error:
-                page.snack_bar = ft.SnackBar(ft.Text("Não foi possível carregar suas reservas. Tente novamente."))
-                page.snack_bar.open = True
-                ctx.reservas_jogador_cache[sessao_usuario["id"]] = []
-            if page.route == "/minhas-reservas" and page.views:
-                page.views[-1] = construir_tela_minhas_reservas(ctx)
+                lista = await asyncio.to_thread(listar_reservas_jogador, sessao_usuario["id"])
+                lista_rachas = await asyncio.to_thread(listar_rachas_jogador, sessao_usuario["id"])
+            except Exception:
+                ctx.avisar("Não foi possível carregar suas reservas. Tente novamente.")
+                lista, lista_rachas = [], []
+            if tela_ainda_ativa() and page.views:
+                page.views[-1] = construir_tela_minhas_reservas(ctx, lista, lista_rachas)
                 page.update()
 
         page.run_task(carregar_reservas)

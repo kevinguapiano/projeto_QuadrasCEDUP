@@ -23,3 +23,7 @@ env/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Fotos enviadas pelo app (dados de uso, não código)
+assets/uploads/*
+!assets/uploads/.gitkeep

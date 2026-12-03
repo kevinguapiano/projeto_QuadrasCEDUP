@@ -32,6 +32,8 @@ Projeto acadêmico desenvolvido em Python e Flet para o curso Técnico em Desenv
 - Aprovar ou recusar pedidos, ver próximos jogos e resumo de reservas, faturamento estimado, ocupação e horários procurados.
 - Contatar jogadores pelo WhatsApp quando há telefone cadastrado.
 - Bloquear e desbloquear faixas de horário para manutenção ou uso próprio; bloqueios não são aceitos se houver reservas ativas no período.
+- Excluir uma quadra: ela some da busca, as reservas futuras são canceladas (com aviso aos jogadores) e o histórico é mantido.
+- Pedidos pendentes que não forem respondidos até o horário do jogo expiram e o jogador é avisado.
 - Receber notificações de solicitações e avaliações.
 
 ### Dados de demonstração
@@ -44,7 +46,7 @@ Em um banco novo, o app cria seis quadras demonstrativas em bairros de Lages/SC,
 | Gestor das quadras Estação Esportiva Conta Dinheiro, Arena Santa Helena e Espaço Sagrado | `gestor2` | `gestor2` |
 | Jogador | `jogador` | `jogador1` |
 
-Essas credenciais são simples e servem **somente para demonstração local**. As senhas são armazenadas com salt e PBKDF2-HMAC-SHA256 no banco. Os dados de exemplo só preenchem a tabela de quadras quando ela está vazia; um banco existente com quadras mantém seus dados e pode não receber o conjunto demonstrativo completo.
+Essas credenciais são simples e servem **somente para demonstração local** (por isso não seguem o mínimo de 8 caracteres exigido no cadastro). As senhas são armazenadas com salt e PBKDF2-HMAC-SHA256 no banco. Os dados de exemplo só preenchem a tabela de quadras quando ela está vazia; um banco existente com quadras mantém seus dados e pode não receber o conjunto demonstrativo completo.
 
 ## Instalação e execução
 
@@ -57,12 +59,14 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
-No macOS/Linux, ative com `source .venv/bin/activate`. Instale o Flet e as dependências de desenvolvimento e inicie o app:
+No macOS/Linux, ative com `source .venv/bin/activate`. Instale as dependências e inicie o app:
 
 ```bash
-python -m pip install "flet>=1,<2" -r requirements-dev.txt
+python -m pip install -r requirements-dev.txt
 python main.py
 ```
+
+`requirements.txt` traz o que o app precisa para rodar (Flet e `tzdata`, a base de fusos horários que o Windows não inclui); `requirements-dev.txt` acrescenta o `pytest`.
 
 Por padrão, o SQLite é criado como `quadras.db` na pasta do projeto. Para apontar o app a outro arquivo (por exemplo, para iniciar uma demonstração limpa sem mexer no banco padrão), configure `QUADRA_DB_PATH` antes de iniciar:
 
@@ -100,7 +104,9 @@ Os testes usam um banco temporário via `tmp_path`; não precisam tocar no banco
 │   ├── tema.py              # paleta, medidas e ícones compartilhados
 │   └── componentes.py       # componentes e formatadores reutilizados
 ├── telas/                   # login, home, quadra, agenda e demais telas
+│   └── formulario_quadra.py # formulário comum de cadastro e edição de quadra
 ├── tests/                   # testes automatizados do banco e reservas
+├── requirements.txt         # dependências do app (flet, tzdata)
 ├── requirements-dev.txt     # dependências de desenvolvimento (pytest)
 ├── README.md
 └── ROTEIRO_DEMO.md          # apresentação guiada de cinco minutos
@@ -142,6 +148,7 @@ erDiagram
         INTEGER duracao_slot
         TEXT comodidades
         INTEGER confirmacao_automatica
+        INTEGER ativa
     }
     HORARIOS {
         INTEGER id PK
@@ -227,6 +234,8 @@ erDiagram
 
 - O banco é um arquivo SQLite local. O app não publica nem sincroniza um marketplace entre dispositivos.
 - A grade é renovada para os próximos 14 dias e o horário de funcionamento se repete diariamente; não há configuração por dia da semana, feriados ou recorrência especial.
+- O funcionamento termina no máximo à meia-noite (opção "24:00", gravada como `00:00`); horários que atravessam a madrugada (ex.: 20:00–02:00) não são aceitos.
+- Os horários dos últimos 30 dias ficam guardados para calcular a taxa de ocupação; os mais antigos são apagados.
 - Não existe integração de cobrança, confirmação de pagamento, reembolso nem cadastro de cartão.
 - A divisão do valor por jogadores é somente informativa; cobrança e acerto entre participantes ficam por conta do local e do grupo.
 - Avaliações só podem ser feitas pelo jogador da reserva, depois de uma reserva aceita e concluída. Os dados demonstrativos não incluem reservas concluídas para avaliar.

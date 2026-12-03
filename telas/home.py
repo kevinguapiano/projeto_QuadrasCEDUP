@@ -9,12 +9,14 @@ import flet as ft
 from database import (
     agora_local,
     alternar_favorito,
+    inicio_horario,
     listar_favoritos_ids,
     listar_proximos_horarios_livres_todas,
+    listar_quadras,
     listar_ultimas_quadras_reservadas,
     renovar_grade_horarios,
 )
-from ui.componentes import cartao_quadra, estado_vazio, skeleton_cartao
+from ui.componentes import cartao_quadra, chip_filtro, estado_vazio, marcar_chip, skeleton_cartao
 from ui.tema import (
     AREA_TOQUE,
     BORDA,
@@ -24,16 +26,13 @@ from ui.tema import (
     ESPACAMENTO_3,
     FUNDO,
     LARANJA,
-    RAIO_CHIP,
     RAIO_CONTROLE,
     SUPERFICIE,
-    SUPERFICIE_ELEVADA,
     TAMANHO_LEGENDA,
     TAMANHO_TEXTO,
     TAMANHO_TITULO_CARTAO,
     TAMANHO_TITULO_TELA,
     TEXTO,
-    TEXTO_ESCURO,
     TEXTO_SUAVE,
     VERDE,
 )
@@ -47,18 +46,8 @@ ICONES_CATEGORIA = {
 }
 
 
-def _nota_media(quadra):
-    try:
-        return float(str(quadra.get("nota", "0")).replace(",", "."))
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _inicio_slot(data, hora, fuso):
-    try:
-        return datetime.strptime(f"{data} {hora}", "%Y-%m-%d %H:%M").replace(tzinfo=fuso)
-    except (TypeError, ValueError):
-        return None
+def _nota(quadra):
+    return (quadra.get("nota_media") or 0.0, quadra.get("total_avaliacoes") or 0)
 
 
 def construir_tela_home(ctx):
@@ -69,27 +58,11 @@ def construir_tela_home(ctx):
 
     def atualizar_visual_filtros():
         for chip in chips_categoria:
-            ativo = chip.data == estado_busca["filtro_ativo"]
-            chip.bgcolor = SUPERFICIE_ELEVADA
-            chip.border = ft.Border.all(1, TEXTO_SUAVE if ativo else BORDA)
-            icone, texto = chip.content.controls
-            icone.color = TEXTO if ativo else TEXTO_SUAVE
-            texto.color = TEXTO
-        livre_hoje_chip.bgcolor = SUPERFICIE_ELEVADA
-        livre_hoje_chip.border = ft.Border.all(1, VERDE if estado_busca["livre_hoje"] else BORDA)
-        icone_livre, texto_livre = livre_hoje_chip.content.controls
-        icone_livre.color = VERDE
-        texto_livre.color = TEXTO
+            marcar_chip(chip, chip.data == estado_busca["filtro_ativo"])
+        marcar_chip(livre_hoje_chip, estado_busca["livre_hoje"], VERDE)
         for chip in chips_comodidades:
-            ativo = chip.data in estado_busca["comodidades"]
-            chip.bgcolor = SUPERFICIE_ELEVADA
-            chip.border = ft.Border.all(1, TEXTO_SUAVE if ativo else BORDA)
-            chip.content.color = TEXTO
-        favoritos_chip.bgcolor = SUPERFICIE_ELEVADA
-        favoritos_chip.border = ft.Border.all(1, TEXTO_SUAVE if estado_busca["so_favoritas"] else BORDA)
-        icone_favoritos, texto_favoritos = favoritos_chip.content.controls
-        icone_favoritos.color = TEXTO_SUAVE
-        texto_favoritos.color = TEXTO
+            marcar_chip(chip, chip.data in estado_busca["comodidades"])
+        marcar_chip(favoritos_chip, estado_busca["so_favoritas"])
 
     def clicar_filtro(e):
         categoria = e.control.data
@@ -114,7 +87,10 @@ def construir_tela_home(ctx):
         atualizar_lista()
 
     def alternar_favorito_home(e, quadra_id):
-        alternar_favorito(sessao_usuario["id"], quadra_id)
+        if alternar_favorito(sessao_usuario["id"], quadra_id):
+            dados["favoritos"].add(quadra_id)
+        else:
+            dados["favoritos"].discard(quadra_id)
         atualizar_lista()
 
     def ao_digitar(e):
@@ -165,76 +141,17 @@ def construir_tela_home(ctx):
     )
 
     chips_categoria = [
-        ft.Container(
-            content=ft.Row(
-                [
-                    ft.Icon(ICONES_CATEGORIA[nome], color=TEXTO_SUAVE, size=18),
-                    ft.Text(nome, color=TEXTO, weight="bold", size=TAMANHO_LEGENDA),
-                ],
-                spacing=ESPACAMENTO_1,
-                tight=True,
-            ),
-            data=nome,
-            bgcolor=SUPERFICIE_ELEVADA,
-            border=ft.Border.all(1, BORDA),
-            border_radius=RAIO_CHIP,
-            padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_2, vertical=ESPACAMENTO_1),
-            height=AREA_TOQUE,
-            on_click=clicar_filtro,
-        )
-        for nome in ICONES_CATEGORIA
+        chip_filtro(nome, clicar_filtro, icone) for nome, icone in ICONES_CATEGORIA.items()
     ]
-    livre_hoje_chip = ft.Container(
-        content=ft.Row(
-            [
-                ft.Icon(ft.Icons.EVENT_AVAILABLE, color=VERDE, size=18),
-                ft.Text("Livre hoje", color=TEXTO, weight="bold", size=TAMANHO_LEGENDA),
-            ],
-            spacing=ESPACAMENTO_1,
-            tight=True,
-        ),
-        bgcolor=SUPERFICIE_ELEVADA,
-        border=ft.Border.all(1, BORDA),
-        border_radius=RAIO_CHIP,
-        padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_2, vertical=ESPACAMENTO_1),
-        height=AREA_TOQUE,
-        on_click=clicar_livre_hoje,
-    )
+    livre_hoje_chip = chip_filtro("Livre hoje", clicar_livre_hoje, ft.Icons.EVENT_AVAILABLE)
+    livre_hoje_chip.content.controls[0].color = VERDE
     filtros_rapidos = ft.Row(
         [*chips_categoria, livre_hoje_chip],
         scroll=ft.ScrollMode.AUTO,
         spacing=ESPACAMENTO_1,
     )
-
-    chips_comodidades = [
-        ft.Container(
-            content=ft.Text(nome, color=TEXTO, weight="bold", size=TAMANHO_LEGENDA),
-            data=nome,
-            bgcolor=SUPERFICIE_ELEVADA,
-            border=ft.Border.all(1, BORDA),
-            border_radius=RAIO_CHIP,
-            padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_2, vertical=ESPACAMENTO_1),
-            height=AREA_TOQUE,
-            on_click=clicar_comodidade,
-        )
-        for nome in COMODIDADES_DISPONIVEIS
-    ]
-    favoritos_chip = ft.Container(
-        content=ft.Row(
-            [
-                ft.Icon(ft.Icons.FAVORITE, color=TEXTO_SUAVE, size=18),
-                ft.Text("Só favoritas", color=TEXTO, weight="bold", size=TAMANHO_LEGENDA),
-            ],
-            spacing=ESPACAMENTO_1,
-            tight=True,
-        ),
-        bgcolor=SUPERFICIE_ELEVADA,
-        border=ft.Border.all(1, BORDA),
-        border_radius=RAIO_CHIP,
-        padding=ft.Padding.symmetric(horizontal=ESPACAMENTO_2, vertical=ESPACAMENTO_1),
-        height=AREA_TOQUE,
-        on_click=clicar_so_favoritas,
-    )
+    chips_comodidades = [chip_filtro(nome, clicar_comodidade) for nome in COMODIDADES_DISPONIVEIS]
+    favoritos_chip = chip_filtro("Só favoritas", clicar_so_favoritas, ft.Icons.FAVORITE)
     horario_hoje = ft.Dropdown(
         label="Horário livre hoje às...",
         value=estado_busca["hora_hoje"],
@@ -243,7 +160,7 @@ def construir_tela_home(ctx):
             ft.DropdownOption(key="", text="Qualquer horário"),
             *[
                 ft.DropdownOption(key=hora, text=hora)
-                for hora in ("18:00", "19:00", "20:00", "21:00")
+                for hora in (f"{h:02d}:00" for h in range(6, 24))
             ],
         ],
         on_select=ao_filtrar_horario,
@@ -300,7 +217,6 @@ def construir_tela_home(ctx):
     linha_mais_avaliadas = ft.Row(scroll=ft.ScrollMode.AUTO, spacing=ESPACAMENTO_2)
     linha_jogue_de_novo = ft.Row(scroll=ft.ScrollMode.AUTO, spacing=ESPACAMENTO_2)
     grade_quadras = ft.ResponsiveRow(
-        columns={"xs": 12, "md": 12},
         spacing=ESPACAMENTO_2,
         run_spacing=ESPACAMENTO_2,
     )
@@ -312,114 +228,106 @@ def construir_tela_home(ctx):
         on_click=limpar_filtros,
     )
 
-    favoritos_ids_atual = set()
+    # Dados lidos do banco uma vez por carregamento; filtros e busca trabalham na memória.
+    dados = {"quadras": [], "favoritos": set(), "proximos": {}, "ultimas": [], "agora": agora_local()}
 
-    def criar_card_horizontal(quadra, horarios=None, rebook_hora=None):
+    def criar_card(quadra, largura=None, rebook_hora=None):
         return cartao_quadra(
             ctx,
             quadra,
-            proximos_horarios=horarios,
-            favorita=quadra["id"] in favoritos_ids_atual,
+            proximos_horarios=dados["proximos"].get(quadra["id"], []),
+            favorita=quadra["id"] in dados["favoritos"],
             on_favorito=alternar_favorito_home,
-            largura=276,
+            largura=largura,
             rebook_hora=rebook_hora,
         )
 
-    def atualizar_lista():
-        quadras_banco = ctx.recarregar_quadras()
-        ids_quadras = [quadra["id"] for quadra in quadras_banco]
-        favoritos_ids = set(listar_favoritos_ids(sessao_usuario["id"]))
-        favoritos_ids_atual.clear()
-        favoritos_ids_atual.update(favoritos_ids)
-        agora = agora_local()
-        proximos_horarios = listar_proximos_horarios_livres_todas(
-            ids_quadras,
-            limite=3,
-            agora=agora,
+    def preencher_linha(linha, quadras, vazio):
+        linha.controls.clear()
+        if quadras:
+            linha.controls.extend(criar_card(quadra, largura=276) for quadra in quadras)
+        else:
+            linha.controls.append(ft.Container(width=300, content=estado_vazio(*vazio)))
+
+    def tem_slot_livre_hoje(quadra, horario=None):
+        hoje = dados["agora"].date().isoformat()
+        return any(
+            slot["livre"] and (not horario or slot["hora"] == horario)
+            for dia in quadra.get("grade_horarios", [])
+            if dia["data"] == hoje
+            for slot in dia["slots"]
         )
+
+    def proximo_horario_livre(quadra):
+        inicios = [
+            inicio_horario(dia["data"], slot["hora"])
+            for dia in quadra.get("grade_horarios", [])
+            for slot in dia["slots"]
+            if slot["livre"]
+        ]
+        return min(inicios) if inicios else datetime.max.replace(tzinfo=dados["agora"].tzinfo)
+
+    def passa_nos_filtros(quadra):
+        if estado_busca["filtro_ativo"] and estado_busca["filtro_ativo"] not in quadra["categorias"]:
+            return False
+        if not estado_busca["comodidades"].issubset(quadra.get("comodidades", [])):
+            return False
+        if estado_busca["so_favoritas"] and quadra["id"] not in dados["favoritos"]:
+            return False
+        if estado_busca["livre_hoje"] and not tem_slot_livre_hoje(quadra):
+            return False
+        if estado_busca["hora_hoje"] and not tem_slot_livre_hoje(quadra, estado_busca["hora_hoje"]):
+            return False
+        termos = " ".join(
+            [quadra["nome"], quadra["endereco"], *quadra["categorias"], *quadra.get("comodidades", [])]
+        ).casefold()
+        return estado_busca["texto"] in termos
+
+    ORDENACOES = {
+        "menor_preco": (lambda item: item["preco_hora"], False),
+        "maior_preco": (lambda item: item["preco_hora"], True),
+        "mais_bem_avaliadas": (_nota, True),
+        "disponivel_agora": (proximo_horario_livre, False),
+    }
+
+    def atualizar_lista():
+        quadras_banco = dados["quadras"]
+        agora = dados["agora"]
 
         em_ate_tres_horas = agora + timedelta(hours=3)
-        quadras_livres_agora = []
-        for quadra in quadras_banco:
-            horarios = proximos_horarios.get(quadra["id"], [])
-            dentro_da_janela = []
-            for item in horarios:
-                inicio = _inicio_slot(item["data"], item["hora"], agora.tzinfo)
-                if inicio and inicio <= em_ate_tres_horas:
-                    dentro_da_janela.append(item)
-            if dentro_da_janela:
-                quadras_livres_agora.append((quadra, dentro_da_janela))
-        linha_livres_agora.controls.clear()
-        if quadras_livres_agora:
-            for quadra, horarios in quadras_livres_agora:
-                linha_livres_agora.controls.append(
-                    criar_card_horizontal(quadra, horarios=horarios)
-                )
-        else:
-            linha_livres_agora.controls.append(
-                ft.Container(
-                    width=300,
-                    content=estado_vazio(
-                        ft.Icons.SCHEDULE,
-                        "Sem horários nas próximas 3 horas",
-                        "Confira outros horários livres na lista completa.",
-                    ),
-                )
+        livres_agora = [
+            quadra for quadra in quadras_banco
+            if any(
+                (inicio := inicio_horario(item["data"], item["hora"])) and inicio <= em_ate_tres_horas
+                for item in dados["proximos"].get(quadra["id"], [])
             )
-
-        quadras_avaliadas = sorted(
-            (quadra for quadra in quadras_banco if _nota_media(quadra) > 0),
-            key=lambda item: (_nota_media(item), item.get("estrelas", 0)),
-            reverse=True,
-        )[:5]
-        linha_mais_avaliadas.controls.clear()
-        if quadras_avaliadas:
-            for quadra in quadras_avaliadas:
-                linha_mais_avaliadas.controls.append(
-                    criar_card_horizontal(
-                        quadra,
-                        horarios=proximos_horarios.get(quadra["id"], []),
-                    )
-                )
-        else:
-            linha_mais_avaliadas.controls.append(
-                ft.Container(
-                    width=300,
-                    content=estado_vazio(
-                        ft.Icons.STAR_BORDER,
-                        "Ainda não há avaliações",
-                        "As quadras mais bem avaliadas aparecerão aqui.",
-                    ),
-                )
-            )
+        ]
+        preencher_linha(
+            linha_livres_agora,
+            livres_agora,
+            (ft.Icons.SCHEDULE, "Sem horários nas próximas 3 horas",
+             "Confira outros horários livres na lista completa."),
+        )
+        preencher_linha(
+            linha_mais_avaliadas,
+            sorted((q for q in quadras_banco if q.get("total_avaliacoes")), key=_nota, reverse=True)[:5],
+            (ft.Icons.STAR_BORDER, "Ainda não há avaliações",
+             "As quadras mais bem avaliadas aparecerão aqui."),
+        )
 
         linha_jogue_de_novo.controls.clear()
-        ultimas_quadras = (
-            listar_ultimas_quadras_reservadas(sessao_usuario["id"], 3)
-            if sessao_usuario["tipo"] == "jogador"
-            else []
-        )
-        if ultimas_quadras:
-            quadras_por_id = {quadra["id"]: quadra for quadra in quadras_banco}
-            for reserva_anterior in ultimas_quadras:
-                quadra_base = quadras_por_id.get(reserva_anterior["id"])
-                if quadra_base is None:
-                    continue
-                quadra = {**quadra_base, "ultima_hora": reserva_anterior.get("ultima_hora")}
+        quadras_por_id = {quadra["id"]: quadra for quadra in quadras_banco}
+        for anterior in dados["ultimas"]:
+            if anterior["id"] in quadras_por_id:
                 linha_jogue_de_novo.controls.append(
-                    criar_card_horizontal(
-                        quadra,
-                        horarios=proximos_horarios.get(quadra["id"], []),
-                        rebook_hora=quadra.get("ultima_hora"),
-                    )
+                    criar_card(quadras_por_id[anterior["id"]], largura=276, rebook_hora=anterior.get("ultima_hora"))
                 )
-            secao_jogue_de_novo.visible = bool(linha_jogue_de_novo.controls)
-        else:
-            secao_jogue_de_novo.visible = False
+        secao_jogue_de_novo.visible = bool(linha_jogue_de_novo.controls)
 
         grade_quadras.controls.clear()
         if not quadras_banco:
             contador_resultados.value = "0 quadras encontradas"
+            gestor = sessao_usuario["tipo"] == "gestor"
             grade_quadras.controls.append(
                 ft.Container(
                     col=12,
@@ -427,109 +335,34 @@ def construir_tela_home(ctx):
                         ft.Icons.SEARCH_OFF,
                         "Nenhuma quadra cadastrada",
                         "Novas opções aparecerão aqui quando forem adicionadas.",
-                        "Cadastrar quadra" if sessao_usuario["tipo"] == "gestor" else "Atualizar lista",
-                        (lambda e: navegar("/cadastrar"))
-                        if sessao_usuario["tipo"] == "gestor"
-                        else (lambda e: atualizar_lista()),
+                        "Cadastrar quadra" if gestor else "Atualizar lista",
+                        (lambda e: navegar("/cadastrar")) if gestor else (lambda e: page.run_task(carregar_home)),
                     ),
                 )
             )
             page.update()
             return
 
-        hoje = agora.date().isoformat()
-
-        def tem_slot_livre(quadra, horario=None):
-            for dia in quadra.get("grade_horarios", []):
-                if dia["data"] != hoje:
-                    continue
-                for slot in dia["slots"]:
-                    if not slot.get("livre") or (horario and slot["hora"] != horario):
-                        continue
-                    try:
-                        inicio = datetime.strptime(
-                            f"{dia['data']} {slot['hora']}", "%Y-%m-%d %H:%M"
-                        ).replace(tzinfo=agora.tzinfo)
-                    except ValueError:
-                        continue
-                    if inicio > agora:
-                        return True
-            return False
-
-        quadras_filtradas = []
-        for quadra in quadras_banco:
-            if (
-                estado_busca["filtro_ativo"]
-                and estado_busca["filtro_ativo"] not in quadra["categorias"]
-            ):
-                continue
-            if not estado_busca["comodidades"].issubset(set(quadra.get("comodidades", []))):
-                continue
-            if estado_busca["so_favoritas"] and quadra["id"] not in favoritos_ids:
-                continue
-            if estado_busca["livre_hoje"] and not tem_slot_livre(quadra):
-                continue
-            if estado_busca["hora_hoje"] and not tem_slot_livre(
-                quadra, estado_busca["hora_hoje"]
-            ):
-                continue
-            termos = " ".join(
-                [
-                    quadra["nome"],
-                    quadra["endereco"],
-                    *quadra["categorias"],
-                    *quadra.get("comodidades", []),
-                ]
-            ).casefold()
-            if estado_busca["texto"] and estado_busca["texto"] not in termos:
-                continue
-            quadras_filtradas.append(quadra)
-
-        if estado_busca["ordem"] == "menor_preco":
-            quadras_filtradas.sort(key=lambda item: item["preco_hora"])
-        elif estado_busca["ordem"] == "maior_preco":
-            quadras_filtradas.sort(key=lambda item: item["preco_hora"], reverse=True)
-        elif estado_busca["ordem"] == "mais_bem_avaliadas":
-            quadras_filtradas.sort(
-                key=lambda item: (_nota_media(item), item.get("estrelas", 0)),
-                reverse=True,
-            )
-        elif estado_busca["ordem"] == "disponivel_agora":
-            def proximo_horario_livre(quadra):
-                horarios_futuros = [
-                    inicio
-                    for dia in quadra.get("grade_horarios", [])
-                    for slot in dia["slots"]
-                    if slot.get("livre")
-                    if (inicio := _inicio_slot(dia["data"], slot["hora"], agora.tzinfo))
-                    and inicio > agora
-                ]
-                return min(horarios_futuros) if horarios_futuros else datetime.max.replace(tzinfo=agora.tzinfo)
-
-            quadras_filtradas.sort(key=proximo_horario_livre)
+        quadras_filtradas = [quadra for quadra in quadras_banco if passa_nos_filtros(quadra)]
+        if estado_busca["ordem"] in ORDENACOES:
+            chave, reverso = ORDENACOES[estado_busca["ordem"]]
+            quadras_filtradas.sort(key=chave, reverse=reverso)
 
         contador_resultados.value = f"{len(quadras_filtradas)} quadras encontradas"
-        for quadra in quadras_filtradas:
-            grade_quadras.controls.append(
-                ft.Container(
-                    col={"xs": 12, "md": 6},
-                    content=cartao_quadra(
-                        ctx,
-                        quadra,
-                        proximos_horarios=proximos_horarios.get(quadra["id"], []),
-                        favorita=quadra["id"] in favoritos_ids,
-                        on_favorito=alternar_favorito_home,
-                    ),
-                )
-            )
+        grade_quadras.controls.extend(
+            ft.Container(col={"xs": 12, "md": 6}, content=criar_card(quadra))
+            for quadra in quadras_filtradas
+        )
         if not quadras_filtradas:
+            so_favoritas = estado_busca["so_favoritas"]
             grade_quadras.controls.append(
                 ft.Container(
                     col=12,
                     content=estado_vazio(
                         ft.Icons.SEARCH_OFF,
-                        "Nenhuma quadra favorita ainda" if estado_busca["so_favoritas"] else "Nenhuma quadra encontrada",
-                        "Nenhuma quadra favorita ainda." if estado_busca["so_favoritas"] else "Ajuste os filtros para ver mais opções.",
+                        "Nenhuma quadra favorita ainda" if so_favoritas else "Nenhuma quadra encontrada",
+                        "Toque no coração de uma quadra para salvá-la." if so_favoritas
+                        else "Ajuste os filtros para ver mais opções.",
                         "Limpar filtros",
                         limpar_filtros,
                     ),
@@ -617,15 +450,33 @@ def construir_tela_home(ctx):
         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
     )
 
+    geracao = ctx.geracao_carregamento
+
+    def ler_banco():
+        renovar_grade_horarios()  # Só faz o trabalho pesado uma vez por dia.
+        agora = agora_local()
+        quadras = listar_quadras()
+        return {
+            "quadras": quadras,
+            "favoritos": set(listar_favoritos_ids(sessao_usuario["id"])),
+            "proximos": listar_proximos_horarios_livres_todas(
+                [quadra["id"] for quadra in quadras], limite=3, agora=agora
+            ),
+            "ultimas": listar_ultimas_quadras_reservadas(sessao_usuario["id"], 3)
+            if sessao_usuario["tipo"] == "jogador" else [],
+            "agora": agora,
+        }
+
     async def carregar_home():
         await asyncio.sleep(0.05)
-        if page.route != "/home":
+        if page.route != "/home" or geracao != ctx.geracao_carregamento:
             return
         try:
-            await asyncio.to_thread(renovar_grade_horarios)
+            dados.update(await asyncio.to_thread(ler_banco))
         except sqlite3.Error:
-            page.snack_bar = ft.SnackBar(ft.Text("Não foi possível atualizar os horários agora."))
-            page.snack_bar.open = True
+            ctx.avisar("Não foi possível carregar as quadras agora.")
+            return
+        ctx.quadras = dados["quadras"]
         atualizar_lista()
 
     page.run_task(carregar_home)

@@ -22,13 +22,7 @@ def test_avalia_apenas_reserva_aceita_concluida_e_do_jogador_e_recalcula_media(b
     banco["relogio"]["agora"] = banco["relogio"]["agora"].replace(hour=11)
     assert database.avaliar_reserva(segunda, banco["jogador_id"], 3, "Boa")
 
-    with database.conectar() as conexao:
-        quadra = conexao.execute(
-            "SELECT estrelas, nota FROM quadras WHERE id = ?", (banco["quadra_id"],)
-        ).fetchone()
-        total = conexao.execute(
-            "SELECT COUNT(*) FROM avaliacoes WHERE quadra_id = ?", (banco["quadra_id"],)
-        ).fetchone()[0]
-    assert total == 2
+    quadra = database.obter_quadra(banco["quadra_id"])
+    assert quadra["total_avaliacoes"] == 2
     assert quadra["nota"] == "4,0"
     assert quadra["estrelas"] == 4

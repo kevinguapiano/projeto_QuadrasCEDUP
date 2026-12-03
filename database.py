@@ -18,6 +18,36 @@ DB_PATH = Path(
 ITERACOES_HASH = 310_000
 FUSO_LOCAL = ZoneInfo("America/Sao_Paulo")
 POLITICA_CANCELAMENTO_HORAS = 2
+DIAS_GRADE = 14
+DIAS_HISTORICO = 30
+TIPOS_USUARIO = ("jogador", "gestor")
+MINUTOS_DIA = 24 * 60
+
+COLUNAS_QUADRAS = (
+    "id, nome, preco_hora, estrelas, nota, categorias, endereco, descricao, owner_id, "
+    "foto_url, abertura, fechamento, duracao_slot, comodidades, confirmacao_automatica, ativa"
+)
+SQL_TABELA_QUADRAS = """CREATE TABLE IF NOT EXISTS {nome} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nome TEXT NOT NULL,
+    preco_hora REAL NOT NULL CHECK (preco_hora > 0),
+    estrelas INTEGER NOT NULL DEFAULT 0,
+    nota TEXT NOT NULL DEFAULT '0,0',
+    categorias TEXT NOT NULL,
+    endereco TEXT NOT NULL,
+    descricao TEXT NOT NULL,
+    owner_id INTEGER REFERENCES usuarios(id),
+    foto_url TEXT NOT NULL DEFAULT '',
+    abertura TEXT NOT NULL DEFAULT '08:00',
+    fechamento TEXT NOT NULL DEFAULT '00:00',
+    duracao_slot INTEGER NOT NULL DEFAULT 60,
+    comodidades TEXT NOT NULL DEFAULT '[]',
+    confirmacao_automatica INTEGER NOT NULL DEFAULT 0,
+    ativa INTEGER NOT NULL DEFAULT 1
+)"""
+
+# Data da última renovação da grade, para não repetir o trabalho a cada tela aberta.
+_ultima_renovacao = {"data": None}
 
 
 def _caminho_banco():
@@ -29,11 +59,49 @@ def agora_local():
     return datetime.now(FUSO_LOCAL)
 
 
-def _inicio_horario_local(data, hora):
+def inicio_horario(data, hora):
+    """Converte data (AAAA-MM-DD) e hora (HH:MM) em datetime no fuso de Lages."""
     try:
         return datetime.strptime(f"{data} {hora}", "%Y-%m-%d %H:%M").replace(tzinfo=FUSO_LOCAL)
     except (TypeError, ValueError):
         return None
+
+
+def _minutos(hora, fim=False):
+    """Converte HH:MM em minutos; como fim de faixa, 00:00 significa meia-noite (24:00)."""
+    total = int(hora[:2]) * 60 + int(hora[3:5])
+    if not 0 <= total < MINUTOS_DIA or hora[2] != ":":
+        raise ValueError("Informe horários válidos no formato HH:MM.")
+    return MINUTOS_DIA if fim and total == 0 else total
+
+
+def _sobrepoe(hora_slot, duracao, hora_inicio, hora_fim):
+    """Indica se o slot [hora_slot, +duracao) cruza a faixa [hora_inicio, hora_fim)."""
+    inicio_slot = _minutos(hora_slot)
+    return inicio_slot < _minutos(hora_fim, fim=True) and inicio_slot + duracao > _minutos(hora_inicio)
+
+
+def _data_br(data):
+    """'2026-12-03' -> '03/12/2026' para as mensagens das notificações."""
+    try:
+        return datetime.strptime(data, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except (TypeError, ValueError):
+        return data
+
+
+def _notificar(conexao, usuario_id, titulo, mensagem, rota):
+    conexao.execute(
+        "INSERT INTO notificacoes (usuario_id, titulo, mensagem, rota) VALUES (?, ?, ?, ?)",
+        (usuario_id, titulo, mensagem, rota),
+    )
+
+
+def _avisar_racha(conexao, reserva_id, titulo, mensagem):
+    """Notifica quem entrou (ou foi chamado) para o racha de uma reserva."""
+    for participante in conexao.execute(
+        "SELECT usuario_id FROM racha_participantes WHERE reserva_id = ?", (reserva_id,)
+    ).fetchall():
+        _notificar(conexao, participante["usuario_id"], titulo, mensagem, "/minhas-reservas")
 
 
 def _migrar_quadras_autoincrement():
@@ -49,34 +117,9 @@ def _migrar_quadras_autoincrement():
             conexao.commit()
             return
 
+        conexao.execute(SQL_TABELA_QUADRAS.format(nome="quadras_nova"))
         conexao.execute(
-            """CREATE TABLE quadras_nova (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                nome TEXT NOT NULL,
-                preco_hora REAL NOT NULL CHECK (preco_hora > 0),
-                estrelas INTEGER NOT NULL DEFAULT 0,
-                nota TEXT NOT NULL DEFAULT '0,0',
-                categorias TEXT NOT NULL,
-                endereco TEXT NOT NULL,
-                descricao TEXT NOT NULL,
-                owner_id INTEGER REFERENCES usuarios(id),
-                foto_url TEXT NOT NULL DEFAULT '',
-                abertura TEXT NOT NULL DEFAULT '08:00',
-                fechamento TEXT NOT NULL DEFAULT '00:00',
-                duracao_slot INTEGER NOT NULL DEFAULT 60,
-                comodidades TEXT NOT NULL DEFAULT '[]',
-                confirmacao_automatica INTEGER NOT NULL DEFAULT 0
-            )"""
-        )
-        conexao.execute(
-            """INSERT INTO quadras_nova
-               (id, nome, preco_hora, estrelas, nota, categorias, endereco, descricao,
-                owner_id, foto_url, abertura, fechamento, duracao_slot, comodidades,
-                confirmacao_automatica)
-               SELECT id, nome, preco_hora, estrelas, nota, categorias, endereco, descricao,
-                      owner_id, foto_url, abertura, fechamento, duracao_slot, comodidades,
-                      confirmacao_automatica
-               FROM quadras"""
+            f"INSERT INTO quadras_nova ({COLUNAS_QUADRAS}) SELECT {COLUNAS_QUADRAS} FROM quadras"
         )
         conexao.execute("DROP TABLE quadras")
         conexao.execute("ALTER TABLE quadras_nova RENAME TO quadras")
@@ -127,23 +170,9 @@ def inicializar_banco(incluir_dados_exemplo=True):
                 tipo TEXT NOT NULL CHECK (tipo IN ('jogador', 'gestor'))
             );
 
-            CREATE TABLE IF NOT EXISTS quadras (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                nome TEXT NOT NULL,
-                preco_hora REAL NOT NULL CHECK (preco_hora > 0),
-                estrelas INTEGER NOT NULL DEFAULT 0,
-                nota TEXT NOT NULL DEFAULT '0,0',
-                categorias TEXT NOT NULL,
-                endereco TEXT NOT NULL,
-                descricao TEXT NOT NULL,
-                owner_id INTEGER REFERENCES usuarios(id),
-                foto_url TEXT NOT NULL DEFAULT '',
-                abertura TEXT NOT NULL DEFAULT '08:00',
-                fechamento TEXT NOT NULL DEFAULT '00:00',
-                duracao_slot INTEGER NOT NULL DEFAULT 60,
-                comodidades TEXT NOT NULL DEFAULT '[]',
-                confirmacao_automatica INTEGER NOT NULL DEFAULT 0
-            );
+            """
+            + SQL_TABELA_QUADRAS.format(nome="quadras")
+            + """;
 
             CREATE TABLE IF NOT EXISTS horarios (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -209,6 +238,7 @@ def inicializar_banco(incluir_dados_exemplo=True):
         for nome, definicao in (
             ("nome_exibicao", "TEXT NOT NULL DEFAULT ''"),
             ("telefone", "TEXT NOT NULL DEFAULT ''"),
+            ("foto_url", "TEXT NOT NULL DEFAULT ''"),
         ):
             if nome not in colunas_usuario:
                 conexao.execute(f"ALTER TABLE usuarios ADD COLUMN {nome} {definicao}")
@@ -222,6 +252,7 @@ def inicializar_banco(incluir_dados_exemplo=True):
             ("duracao_slot", "INTEGER NOT NULL DEFAULT 60"),
             ("comodidades", "TEXT NOT NULL DEFAULT '[]'"),
             ("confirmacao_automatica", "INTEGER NOT NULL DEFAULT 0"),
+            ("ativa", "INTEGER NOT NULL DEFAULT 1"),
         ):
             if nome not in colunas_quadra:
                 conexao.execute(f"ALTER TABLE quadras ADD COLUMN {nome} {definicao}")
@@ -270,6 +301,21 @@ def inicializar_banco(incluir_dados_exemplo=True):
             conexao.execute(
                 "ALTER TABLE reservas ADD COLUMN jogadores_previstos INTEGER NOT NULL DEFAULT 10"
             )
+        if "codigo_racha" not in colunas_reserva:
+            # Código do link de convite (/racha/<codigo>), criado quando o dono abre o racha.
+            conexao.execute("ALTER TABLE reservas ADD COLUMN codigo_racha TEXT")
+        conexao.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_reserva_codigo_racha ON reservas(codigo_racha)"
+        )
+        conexao.execute(
+            """CREATE TABLE IF NOT EXISTS racha_participantes (
+                reserva_id INTEGER NOT NULL REFERENCES reservas(id) ON DELETE CASCADE,
+                usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+                status TEXT NOT NULL CHECK (status IN ('convidado', 'confirmado')),
+                criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (reserva_id, usuario_id)
+            )"""
+        )
         conexao.execute(
             """UPDATE reservas SET valor_total = (
                    SELECT q.preco_hora * reservas.duracao_minutos / 60.0
@@ -313,62 +359,17 @@ def inicializar_banco(incluir_dados_exemplo=True):
         )
 
         if incluir_dados_exemplo:
-            # Mantém os acessos demonstrativos e transfere quadras legadas sem dono.
-            for usuario, senha, tipo in (
-                ("gestor", "gestor1", "gestor"),
-                ("jogador", "jogador1", "jogador"),
-            ):
-                salt, senha_hash = _gerar_hash(senha)
-                conexao.execute(
-                    "INSERT OR IGNORE INTO usuarios (usuario, salt, senha_hash, tipo) VALUES (?, ?, ?, ?)",
-                    (usuario, salt, senha_hash, tipo),
-                )
-            id_gestor = conexao.execute(
-                "SELECT id FROM usuarios WHERE usuario = 'gestor' COLLATE NOCASE"
-            ).fetchone()["id"]
-            conexao.execute("UPDATE quadras SET owner_id = ? WHERE owner_id IS NULL", (id_gestor,))
-
-        # Troca a grade fictícia antiga pela grade móvel e completa os próximos
-        # 14 dias sem sobrescrever horários já reservados.
-        quadras_existentes = conexao.execute(
-            "SELECT id, abertura, fechamento, duracao_slot FROM quadras"
-        ).fetchall()
-        for registro in quadras_existentes:
-            quadra_id = registro["id"]
+            ids_demo = _criar_contas_demo(conexao)
+            # Quadras legadas sem dono passam para o gestor demonstrativo.
             conexao.execute(
-                "DELETE FROM horarios WHERE quadra_id = ? AND data < ?",
-                (quadra_id, agora_local().date().isoformat()),
-            )
-            grade_futura = gerar_grade_horarios(
-                abertura=registro["abertura"],
-                fechamento=registro["fechamento"],
-                duracao_minutos=registro["duracao_slot"],
-            )
-            existentes = conexao.execute(
-                "SELECT DISTINCT data FROM horarios WHERE quadra_id = ?", (quadra_id,)
-            ).fetchall()
-            for item in existentes:
-                try:
-                    date.fromisoformat(item["data"])
-                except ValueError:
-                    conexao.execute(
-                        "DELETE FROM horarios WHERE quadra_id = ? AND data = ?",
-                        (quadra_id, item["data"]),
-                    )
-            conexao.executemany(
-                """INSERT OR IGNORE INTO horarios (quadra_id, dia, data, hora, livre)
-                   VALUES (?, ?, ?, ?, 1)""",
-                [
-                    (quadra_id, dia["dia"], dia["data"], slot["hora"])
-                    for dia in grade_futura
-                    for slot in dia["slots"]
-                ],
+                "UPDATE quadras SET owner_id = ? WHERE owner_id IS NULL", (ids_demo["gestor"],)
             )
 
     _migrar_quadras_autoincrement()
     if incluir_dados_exemplo:
         popular_dados_exemplo()
         _migrar_comodidades_dados_exemplo()
+    renovar_grade_horarios(forcar=True)
 
 
 def criar_usuario(usuario, senha, tipo="gestor", nome_exibicao="", telefone=""):
@@ -377,6 +378,8 @@ def criar_usuario(usuario, senha, tipo="gestor", nome_exibicao="", telefone=""):
         raise ValueError("O usuário precisa ter pelo menos 3 caracteres.")
     if len(senha) < 8:
         raise ValueError("A senha precisa ter pelo menos 8 caracteres.")
+    if tipo not in TIPOS_USUARIO:
+        raise ValueError("Tipo de conta inválido.")
     salt, senha_hash = _gerar_hash(senha)
     with conectar() as conexao:
         try:
@@ -393,6 +396,7 @@ def criar_usuario(usuario, senha, tipo="gestor", nome_exibicao="", telefone=""):
             "usuario": usuario,
             "nome_exibicao": nome_exibicao.strip() or usuario,
             "telefone": telefone.strip(),
+            "foto_url": "",
             "tipo": tipo,
         }
 
@@ -400,7 +404,7 @@ def criar_usuario(usuario, senha, tipo="gestor", nome_exibicao="", telefone=""):
 def autenticar_usuario(usuario, senha):
     with conectar() as conexao:
         registro = conexao.execute(
-            """SELECT id, usuario, nome_exibicao, telefone, salt, senha_hash, tipo
+            """SELECT id, usuario, nome_exibicao, telefone, foto_url, salt, senha_hash, tipo
                FROM usuarios WHERE usuario = ? COLLATE NOCASE""",
             (usuario.strip(),),
         ).fetchone()
@@ -414,96 +418,140 @@ def autenticar_usuario(usuario, senha):
         "usuario": registro["usuario"],
         "nome_exibicao": registro["nome_exibicao"] or registro["usuario"],
         "telefone": registro["telefone"],
+        "foto_url": registro["foto_url"],
         "tipo": registro["tipo"],
     }
 
 
-def listar_quadras():
+def _formatar_nota(media):
+    return f"{media:.1f}".replace(".", ",")
+
+
+def listar_quadras(quadra_ids=None):
+    """Lista quadras ativas com fotos, nota calculada e grade a partir de hoje.
+
+    Usa uma consulta por tabela (sem consultas por quadra) para manter a Home rápida.
+    """
     agora = agora_local()
+    hoje = agora.date().isoformat()
+    filtro, parametros = "", []
+    if quadra_ids is not None:
+        ids = [int(quadra_id) for quadra_id in quadra_ids]
+        if not ids:
+            return []
+        filtro = f" AND q.id IN ({','.join('?' for _ in ids)})"
+        parametros = ids
+
     with conectar() as conexao:
         quadras = conexao.execute(
-            """SELECT q.*,
-                      (SELECT COUNT(*) FROM avaliacoes a WHERE a.quadra_id = q.id)
-                          AS total_avaliacoes
-               FROM quadras q ORDER BY q.id"""
+            f"""SELECT q.*, COUNT(a.id) AS total_avaliacoes, AVG(a.nota) AS media_avaliacoes
+                FROM quadras q LEFT JOIN avaliacoes a ON a.quadra_id = q.id
+                WHERE q.ativa = 1{filtro}
+                GROUP BY q.id ORDER BY q.id""",
+            parametros,
         ).fetchall()
-        fotos_adicionais = conexao.execute(
-            "SELECT quadra_id, url, ordem FROM fotos_quadra ORDER BY quadra_id, ordem, id"
+        ids_encontrados = [quadra["id"] for quadra in quadras]
+        if not ids_encontrados:
+            return []
+        marcadores = ",".join("?" for _ in ids_encontrados)
+        fotos = conexao.execute(
+            f"""SELECT quadra_id, url, ordem FROM fotos_quadra
+                WHERE quadra_id IN ({marcadores}) ORDER BY quadra_id, ordem, id""",
+            ids_encontrados,
         ).fetchall()
-        fotos_por_quadra = {}
-        for foto in fotos_adicionais:
-            fotos_por_quadra.setdefault(foto["quadra_id"], []).append(
-                {"url": foto["url"], "ordem": foto["ordem"]}
+        bloqueios = conexao.execute(
+            f"""SELECT b.quadra_id, b.data, b.hora_inicio, b.hora_fim, b.motivo
+                FROM bloqueios b JOIN quadras q ON q.id = b.quadra_id AND q.owner_id = b.owner_id
+                WHERE b.quadra_id IN ({marcadores}) AND b.data >= ?""",
+            [*ids_encontrados, hoje],
+        ).fetchall()
+        slots = conexao.execute(
+            f"""SELECT quadra_id, dia, data, hora, livre FROM horarios
+                WHERE quadra_id IN ({marcadores}) AND data >= ?
+                ORDER BY quadra_id, data, hora""",
+            [*ids_encontrados, hoje],
+        ).fetchall()
+
+    fotos_por_quadra, bloqueios_por_dia, slots_por_quadra = {}, {}, {}
+    for foto in fotos:
+        fotos_por_quadra.setdefault(foto["quadra_id"], []).append(
+            {"url": foto["url"], "ordem": foto["ordem"]}
+        )
+    for bloqueio in bloqueios:
+        bloqueios_por_dia.setdefault((bloqueio["quadra_id"], bloqueio["data"]), []).append(bloqueio)
+    for slot in slots:
+        slots_por_quadra.setdefault(slot["quadra_id"], []).append(slot)
+
+    resultado = []
+    for quadra in quadras:
+        grade, por_data = [], {}
+        for slot in slots_por_quadra.get(quadra["id"], []):
+            inicio = inicio_horario(slot["data"], slot["hora"])
+            bloqueio_slot = next(
+                (
+                    b for b in bloqueios_por_dia.get((quadra["id"], slot["data"]), [])
+                    if _sobrepoe(slot["hora"], quadra["duracao_slot"], b["hora_inicio"], b["hora_fim"])
+                ),
+                None,
             )
-        resultado = []
-        for quadra in quadras:
-            bloqueios = conexao.execute(
-                """SELECT data, hora_inicio, hora_fim, motivo FROM bloqueios
-                   WHERE quadra_id = ? AND owner_id = ?""",
-                (quadra["id"], quadra["owner_id"]),
-            ).fetchall()
-            slots = conexao.execute(
-                """SELECT dia, data, hora, livre FROM horarios
-                   WHERE quadra_id = ? ORDER BY data, hora""",
-                (quadra["id"],),
-            ).fetchall()
-            grade = []
-            por_data = {}
-            for slot in slots:
-                inicio = _inicio_horario_local(slot["data"], slot["hora"])
-                fim = inicio + timedelta(minutes=quadra["duracao_slot"]) if inicio else None
-                bloqueio_slot = next(
-                    (
-                        b for b in bloqueios
-                        if b["data"] == slot["data"]
-                        and inicio is not None
-                        and inicio < _inicio_horario_local(b["data"], b["hora_fim"])
-                        and fim > _inicio_horario_local(b["data"], b["hora_inicio"])
-                    ),
-                    None,
-                )
-                if slot["data"] not in por_data:
-                    dia = {"dia": slot["dia"], "data": slot["data"], "slots": []}
-                    por_data[slot["data"]] = dia
-                    grade.append(dia)
-                por_data[slot["data"]]["slots"].append(
-                    {
-                        "hora": slot["hora"],
-                        "livre": bool(slot["livre"]) and inicio is not None and inicio > agora,
-                        "bloqueado": bloqueio_slot is not None,
-                        "motivo_bloqueio": bloqueio_slot["motivo"] if bloqueio_slot else None,
-                    }
-                )
-            fotos = []
-            if quadra["foto_url"]:
-                fotos.append({"url": quadra["foto_url"], "ordem": 0})
-            fotos.extend(
-                foto for foto in fotos_por_quadra.get(quadra["id"], [])
-                if foto["url"] != quadra["foto_url"]
-            )
-            resultado.append(
+            if slot["data"] not in por_data:
+                por_data[slot["data"]] = {"dia": slot["dia"], "data": slot["data"], "slots": []}
+                grade.append(por_data[slot["data"]])
+            por_data[slot["data"]]["slots"].append(
                 {
-                    "id": quadra["id"],
-                    "owner_id": quadra["owner_id"],
-                    "nome": quadra["nome"],
-                    "preco_hora": quadra["preco_hora"],
-                    "estrelas": quadra["estrelas"],
-                    "nota": quadra["nota"],
-                    "categorias": json.loads(quadra["categorias"]),
-                    "endereco": quadra["endereco"],
-                    "descricao": quadra["descricao"],
-                    "foto_url": quadra["foto_url"],
-                    "fotos": fotos,
-                    "total_avaliacoes": quadra["total_avaliacoes"],
-                    "abertura": quadra["abertura"],
-                    "fechamento": quadra["fechamento"],
-                    "duracao_slot": quadra["duracao_slot"],
-                    "comodidades": json.loads(quadra["comodidades"] or "[]"),
-                    "confirmacao_automatica": bool(quadra["confirmacao_automatica"]),
-                    "grade_horarios": grade,
+                    "hora": slot["hora"],
+                    "livre": bool(slot["livre"]) and inicio is not None and inicio > agora,
+                    "bloqueado": bloqueio_slot is not None,
+                    "motivo_bloqueio": bloqueio_slot["motivo"] if bloqueio_slot else None,
                 }
             )
+        lista_fotos = [{"url": quadra["foto_url"], "ordem": 0}] if quadra["foto_url"] else []
+        lista_fotos.extend(
+            foto for foto in fotos_por_quadra.get(quadra["id"], [])
+            if foto["url"] != quadra["foto_url"]
+        )
+        media = quadra["media_avaliacoes"] or 0.0
+        resultado.append(
+            {
+                "id": quadra["id"],
+                "owner_id": quadra["owner_id"],
+                "nome": quadra["nome"],
+                "preco_hora": quadra["preco_hora"],
+                "nota_media": media,
+                "nota": _formatar_nota(media),
+                "estrelas": int(media + 0.5),
+                "categorias": json.loads(quadra["categorias"]),
+                "endereco": quadra["endereco"],
+                "descricao": quadra["descricao"],
+                "foto_url": quadra["foto_url"],
+                "fotos": lista_fotos,
+                "total_avaliacoes": quadra["total_avaliacoes"],
+                "abertura": quadra["abertura"],
+                "fechamento": quadra["fechamento"],
+                "duracao_slot": quadra["duracao_slot"],
+                "comodidades": json.loads(quadra["comodidades"] or "[]"),
+                "confirmacao_automatica": bool(quadra["confirmacao_automatica"]),
+                "grade_horarios": grade,
+            }
+        )
     return resultado
+
+
+def obter_quadra(quadra_id):
+    """Busca uma quadra ativa direto do banco (evita dados desatualizados na memória)."""
+    quadras = listar_quadras([quadra_id])
+    return quadras[0] if quadras else None
+
+
+def listar_quadras_gestor(owner_id):
+    """Versão leve para o painel do gestor: só os dados exibidos na lista."""
+    with conectar() as conexao:
+        rows = conexao.execute(
+            """SELECT id, nome, abertura, fechamento, duracao_slot FROM quadras
+               WHERE owner_id = ? AND ativa = 1 ORDER BY id""",
+            (owner_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
 
 def _agora_consulta_horarios(agora=None):
@@ -511,20 +559,6 @@ def _agora_consulta_horarios(agora=None):
     if momento.tzinfo is None:
         return momento.replace(tzinfo=FUSO_LOCAL)
     return momento.astimezone(FUSO_LOCAL)
-
-
-def listar_proximos_horarios_livres(quadra_id, limite=3, agora=None):
-    """Lista os próximos horários livres de hoje para uma quadra, em hora local."""
-    momento = _agora_consulta_horarios(agora)
-    limite = max(1, min(int(limite), 100))
-    with conectar() as conexao:
-        rows = conexao.execute(
-            """SELECT data, hora FROM horarios
-               WHERE quadra_id = ? AND data = ? AND hora > ? AND livre = 1
-               ORDER BY hora LIMIT ?""",
-            (quadra_id, momento.date().isoformat(), momento.strftime("%H:%M"), limite),
-        ).fetchall()
-        return [dict(row) for row in rows]
 
 
 def listar_proximos_horarios_livres_todas(quadra_ids=None, limite=3, agora=None):
@@ -565,7 +599,7 @@ def inserir_quadra(quadra, owner_id):
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 owner_id, quadra["nome"], quadra["preco_hora"],
-                quadra["estrelas"], quadra["nota"],
+                quadra.get("estrelas", 0), quadra.get("nota", "0,0"),  # colunas legadas
                 json.dumps(quadra["categorias"], ensure_ascii=False),
                 quadra["endereco"], quadra["descricao"],
                 quadra.get("foto_url", ""), quadra.get("abertura", "08:00"),
@@ -575,138 +609,145 @@ def inserir_quadra(quadra, owner_id):
             ),
         )
         quadra_id = cursor.lastrowid
+        if quadra.get("fotos_adicionais"):
+            _salvar_fotos_adicionais(conexao, quadra_id, quadra.get("foto_url"), quadra["fotos_adicionais"])
+        grade = quadra.get("grade_horarios") or gerar_grade_horarios(
+            abertura=quadra.get("abertura", "08:00"),
+            fechamento=quadra.get("fechamento", "00:00"),
+            duracao_minutos=quadra.get("duracao_slot", 60),
+        )
         conexao.executemany(
             """INSERT INTO horarios (quadra_id, dia, data, hora, livre)
                VALUES (?, ?, ?, ?, ?)""",
             [
                 (quadra_id, dia["dia"], dia["data"], slot["hora"], int(slot["livre"]))
-                for dia in quadra["grade_horarios"]
+                for dia in grade
                 for slot in dia["slots"]
             ],
         )
         return quadra_id
 
 
+CONTAS_DEMO = (
+    # usuario, senha, tipo, nome exibido — senhas simples só para demonstração local.
+    ("gestor", "gestor1", "gestor", "Gestor Demonstração 1"),
+    ("gestor2", "gestor2", "gestor", "Gestor Demonstração 2"),
+    ("jogador", "jogador1", "jogador", ""),
+)
+
+QUADRAS_DEMO = (
+    {
+        "nome": "Arena Coral",
+        "preco": 120,
+        "categorias": ["Sintético", "Espaço Gourmet"],
+        "comodidades": ["Vestiário", "Estacionamento", "Churrasqueira", "Iluminação"],
+        "endereco": "Av. Luiz de Camões, bairro Coral, Lages - SC",
+        "descricao": "Campo sintético demonstrativo com espaço para confraternização.",
+        "foto_url": "https://images.unsplash.com/photo-1521412644187-c49fa049e84d?auto=format&fit=crop&w=1200&q=80",
+        "abertura": "08:00",
+        "fechamento": "23:00",
+        "owner": 0,
+    },
+    {
+        "nome": "Quadra Centro",
+        "preco": 90,
+        "categorias": ["Salão"],
+        "comodidades": ["Vestiário", "Iluminação", "Wi-Fi", "Acessibilidade"],
+        "endereco": "Rua Correia Pinto, Centro, Lages - SC",
+        "descricao": "Quadra coberta para futsal e atividades em grupo.",
+        "foto_url": "https://images.unsplash.com/photo-1574629810360-7efbbe195018?auto=format&fit=crop&w=1200&q=80",
+        "abertura": "14:00",
+        "fechamento": "00:00",
+        "owner": 0,
+    },
+    {
+        "nome": "Estação Esportiva Conta Dinheiro",
+        "preco": 150,
+        "categorias": ["Sintético"],
+        "comodidades": ["Estacionamento", "Iluminação", "Bar/Lanchonete"],
+        "endereco": "Rua Frei Gabriel, bairro Conta Dinheiro, Lages - SC",
+        "descricao": "Campo de grama sintética para jogos entre amigos.",
+        "foto_url": "https://images.unsplash.com/photo-1526232761682-d26e03ac148e?auto=format&fit=crop&w=1200&q=80",
+        "abertura": "09:00",
+        "fechamento": "22:00",
+        "owner": 1,
+    },
+    {
+        "nome": "Arena Santa Helena",
+        "preco": 75,
+        "categorias": ["Areia"],
+        "comodidades": ["Estacionamento", "Churrasqueira", "Iluminação", "Wi-Fi"],
+        "endereco": "Rua Cirilo Vieira Ramos, bairro Santa Helena, Lages - SC",
+        "descricao": "Espaço demonstrativo para vôlei e futebol de areia.",
+        "foto_url": "https://images.unsplash.com/photo-1505666287802-931dc83948e9?auto=format&fit=crop&w=1200&q=80",
+        "abertura": "08:00",
+        "fechamento": "21:00",
+        "owner": 1,
+    },
+    {
+        "nome": "Complexo Universitário",
+        "preco": 180,
+        "categorias": ["Sintético", "Salão", "Espaço Gourmet"],
+        "comodidades": ["Vestiário", "Estacionamento", "Churrasqueira", "Iluminação", "Bar/Lanchonete", "Acessibilidade"],
+        "endereco": "Av. Castelo Branco, bairro Universitário, Lages - SC",
+        "descricao": "Complexo demonstrativo com opções para diferentes modalidades.",
+        "foto_url": "https://images.unsplash.com/photo-1519861531473-9200262188bf?auto=format&fit=crop&w=1200&q=80",
+        "abertura": "10:00",
+        "fechamento": "00:00",
+        "owner": 0,
+    },
+    {
+        "nome": "Espaço Sagrado",
+        "preco": 60,
+        "categorias": ["Salão", "Espaço Gourmet"],
+        "comodidades": ["Vestiário", "Churrasqueira", "Bar/Lanchonete", "Wi-Fi"],
+        "endereco": "Rua João de Castro, bairro Sagrado Coração de Jesus, Lages - SC",
+        "descricao": "Quadra coberta demonstrativa com espaço de apoio para grupos.",
+        "foto_url": "https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?auto=format&fit=crop&w=1200&q=80",
+        "abertura": "12:00",
+        "fechamento": "23:00",
+        "owner": 1,
+    },
+)
+
+
+def _criar_contas_demo(conexao):
+    """Garante as contas demonstrativas e devolve {usuario: id}."""
+    ids = {}
+    for usuario, senha, tipo, nome in CONTAS_DEMO:
+        existente = conexao.execute(
+            "SELECT id, tipo FROM usuarios WHERE usuario = ? COLLATE NOCASE", (usuario,)
+        ).fetchone()
+        if existente is None:
+            salt, senha_hash = _gerar_hash(senha)
+            ids[usuario] = conexao.execute(
+                """INSERT INTO usuarios (usuario, nome_exibicao, salt, senha_hash, tipo)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (usuario, nome, salt, senha_hash, tipo),
+            ).lastrowid
+        elif existente["tipo"] == tipo:
+            ids[usuario] = existente["id"]
+        else:
+            raise ValueError(f"A conta demonstrativa '{usuario}' não é do tipo {tipo}.")
+    return ids
+
+
 def popular_dados_exemplo():
-    """Cria contas demonstrativas e quadras somente em um banco sem quadras."""
+    """Cria as quadras demonstrativas somente em um banco sem quadras."""
     with conectar() as conexao:
         conexao.execute("BEGIN IMMEDIATE")
-        quantidade = conexao.execute("SELECT COUNT(*) FROM quadras").fetchone()[0]
-        if quantidade:
+        if conexao.execute("SELECT COUNT(*) FROM quadras").fetchone()[0]:
             return False
-
-        gestores = (
-            ("gestor", "gestor1", "Gestor Demonstração 1"),
-            ("gestor2", "gestor2", "Gestor Demonstração 2"),
-        )
-        ids_gestores = []
-        for usuario, senha, nome in gestores:
-            existente = conexao.execute(
-                "SELECT id, tipo FROM usuarios WHERE usuario = ? COLLATE NOCASE",
-                (usuario,),
-            ).fetchone()
-            if existente is None:
-                salt, senha_hash = _gerar_hash(senha)
-                cursor = conexao.execute(
-                    """INSERT INTO usuarios
-                       (usuario, nome_exibicao, salt, senha_hash, tipo)
-                       VALUES (?, ?, ?, ?, 'gestor')""",
-                    (usuario, nome, salt, senha_hash),
-                )
-                ids_gestores.append(cursor.lastrowid)
-            elif existente["tipo"] == "gestor":
-                ids_gestores.append(existente["id"])
-            else:
-                raise ValueError(f"A conta demonstrativa '{usuario}' não é um gestor.")
-
-        exemplos = (
-            {
-                "nome": "Arena Coral",
-                "preco": 120,
-                "categorias": ["Sintético", "Espaço Gourmet"],
-                "comodidades": ["Vestiário", "Estacionamento", "Churrasqueira", "Iluminação"],
-                "endereco": "Av. Luiz de Camões, bairro Coral, Lages - SC",
-                "descricao": "Campo sintético demonstrativo com espaço para confraternização.",
-                "foto_url": "https://images.unsplash.com/photo-1521412644187-c49fa049e84d?auto=format&fit=crop&w=1200&q=80",
-                "abertura": "08:00",
-                "fechamento": "23:00",
-                "owner": 0,
-            },
-            {
-                "nome": "Quadra Centro",
-                "preco": 90,
-                "categorias": ["Salão"],
-                "comodidades": ["Vestiário", "Iluminação", "Wi-Fi", "Acessibilidade"],
-                "endereco": "Rua Correia Pinto, Centro, Lages - SC",
-                "descricao": "Quadra coberta para futsal e atividades em grupo.",
-                "foto_url": "https://images.unsplash.com/photo-1574629810360-7efbbe195018?auto=format&fit=crop&w=1200&q=80",
-                "abertura": "14:00",
-                "fechamento": "00:00",
-                "owner": 0,
-            },
-            {
-                "nome": "Estação Esportiva Conta Dinheiro",
-                "preco": 150,
-                "categorias": ["Sintético"],
-                "comodidades": ["Estacionamento", "Iluminação", "Bar/Lanchonete"],
-                "endereco": "Rua Frei Gabriel, bairro Conta Dinheiro, Lages - SC",
-                "descricao": "Campo de grama sintética para jogos entre amigos.",
-                "foto_url": "https://images.unsplash.com/photo-1526232761682-d26e03ac148e?auto=format&fit=crop&w=1200&q=80",
-                "abertura": "09:00",
-                "fechamento": "22:00",
-                "owner": 1,
-            },
-            {
-                "nome": "Arena Santa Helena",
-                "preco": 75,
-                "categorias": ["Areia"],
-                "comodidades": ["Estacionamento", "Churrasqueira", "Iluminação", "Wi-Fi"],
-                "endereco": "Rua Cirilo Vieira Ramos, bairro Santa Helena, Lages - SC",
-                "descricao": "Espaço demonstrativo para vôlei e futebol de areia.",
-                "foto_url": "https://images.unsplash.com/photo-1505666287802-931dc83948e9?auto=format&fit=crop&w=1200&q=80",
-                "abertura": "08:00",
-                "fechamento": "21:00",
-                "owner": 1,
-            },
-            {
-                "nome": "Complexo Universitário",
-                "preco": 180,
-                "categorias": ["Sintético", "Salão", "Espaço Gourmet"],
-                "comodidades": ["Vestiário", "Estacionamento", "Churrasqueira", "Iluminação", "Bar/Lanchonete", "Acessibilidade"],
-                "endereco": "Av. Castelo Branco, bairro Universitário, Lages - SC",
-                "descricao": "Complexo demonstrativo com opções para diferentes modalidades.",
-                "foto_url": "https://images.unsplash.com/photo-1519861531473-9200262188bf?auto=format&fit=crop&w=1200&q=80",
-                "abertura": "10:00",
-                "fechamento": "00:00",
-                "owner": 0,
-            },
-            {
-                "nome": "Espaço Sagrado",
-                "preco": 60,
-                "categorias": ["Salão", "Espaço Gourmet"],
-                "comodidades": ["Vestiário", "Churrasqueira", "Bar/Lanchonete", "Wi-Fi"],
-                "endereco": "Rua João de Castro, bairro Sagrado Coração de Jesus, Lages - SC",
-                "descricao": "Quadra coberta demonstrativa com espaço de apoio para grupos.",
-                "foto_url": "https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?auto=format&fit=crop&w=1200&q=80",
-                "abertura": "12:00",
-                "fechamento": "23:00",
-                "owner": 1,
-            },
-        )
-
-        for exemplo in exemplos:
-            grade = gerar_grade_horarios(
-                abertura=exemplo["abertura"],
-                fechamento=exemplo["fechamento"],
-                duracao_minutos=60,
-            )
-            cursor = conexao.execute(
+        ids = _criar_contas_demo(conexao)
+        donos = (ids["gestor"], ids["gestor2"])
+        for exemplo in QUADRAS_DEMO:
+            conexao.execute(
                 """INSERT INTO quadras
-                   (owner_id, nome, preco_hora, estrelas, nota, categorias, endereco,
-                    descricao, foto_url, abertura, fechamento, duracao_slot, comodidades)
-                   VALUES (?, ?, ?, 0, '0,0', ?, ?, ?, ?, ?, ?, 60, ?)""",
+                   (owner_id, nome, preco_hora, categorias, endereco, descricao, foto_url,
+                    abertura, fechamento, duracao_slot, comodidades)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 60, ?)""",
                 (
-                    ids_gestores[exemplo["owner"]],
+                    donos[exemplo["owner"]],
                     exemplo["nome"],
                     exemplo["preco"],
                     json.dumps(exemplo["categorias"], ensure_ascii=False),
@@ -718,40 +759,22 @@ def popular_dados_exemplo():
                     json.dumps(exemplo["comodidades"], ensure_ascii=False),
                 ),
             )
-            quadra_id = cursor.lastrowid
-            conexao.executemany(
-                """INSERT INTO horarios (quadra_id, dia, data, hora, livre)
-                   VALUES (?, ?, ?, ?, 1)""",
-                [
-                    (quadra_id, dia["dia"], dia["data"], slot["hora"])
-                    for dia in grade
-                    for slot in dia["slots"]
-                ],
-            )
+    # A grade dos próximos dias é criada por renovar_grade_horarios.
     return True
 
 
 def _migrar_comodidades_dados_exemplo():
     """Preenche comodidades dos exemplos antigos sem alterar perfis editados."""
-    comodidades_por_nome = {
-        "Arena Coral": ["Vestiário", "Estacionamento", "Churrasqueira", "Iluminação"],
-        "Quadra Centro": ["Vestiário", "Iluminação", "Wi-Fi", "Acessibilidade"],
-        "Estação Esportiva Conta Dinheiro": ["Estacionamento", "Iluminação", "Bar/Lanchonete"],
-        "Arena Santa Helena": ["Estacionamento", "Churrasqueira", "Iluminação", "Wi-Fi"],
-        "Complexo Universitário": [
-            "Vestiário", "Estacionamento", "Churrasqueira", "Iluminação",
-            "Bar/Lanchonete", "Acessibilidade",
-        ],
-        "Espaço Sagrado": ["Vestiário", "Churrasqueira", "Bar/Lanchonete", "Wi-Fi"],
-    }
     with conectar() as conexao:
-        for nome, comodidades in comodidades_por_nome.items():
-            conexao.execute(
-                """UPDATE quadras SET comodidades = ?
-                   WHERE nome = ? COLLATE NOCASE
-                     AND (comodidades IS NULL OR TRIM(comodidades) IN ('', '[]'))""",
-                (json.dumps(comodidades, ensure_ascii=False), nome),
-            )
+        conexao.executemany(
+            """UPDATE quadras SET comodidades = ?
+               WHERE nome = ? COLLATE NOCASE
+                 AND (comodidades IS NULL OR TRIM(comodidades) IN ('', '[]'))""",
+            [
+                (json.dumps(exemplo["comodidades"], ensure_ascii=False), exemplo["nome"])
+                for exemplo in QUADRAS_DEMO
+            ],
+        )
 
 
 def atualizar_quadra(quadra_id, owner_id, dados):
@@ -777,50 +800,65 @@ def atualizar_quadra(quadra_id, owner_id, dados):
         if cursor.rowcount != 1:
             return False
         if "fotos_adicionais" in dados:
-            conexao.execute("DELETE FROM fotos_quadra WHERE quadra_id = ?", (quadra_id,))
-            urls = []
-            principal = (dados.get("foto_url") or "").strip()
-            for url in dados.get("fotos_adicionais", []):
-                url = (url or "").strip()
-                if url and url != principal and url not in urls:
-                    urls.append(url)
-            conexao.executemany(
-                "INSERT INTO fotos_quadra (quadra_id, url, ordem) VALUES (?, ?, ?)",
-                [(quadra_id, url, ordem) for ordem, url in enumerate(urls[:5], start=1)],
-            )
+            _salvar_fotos_adicionais(conexao, quadra_id, dados.get("foto_url"), dados["fotos_adicionais"])
         return True
 
 
+def _salvar_fotos_adicionais(conexao, quadra_id, principal, fotos):
+    """Substitui as fotos extras (até 5, sem repetir a capa)."""
+    conexao.execute("DELETE FROM fotos_quadra WHERE quadra_id = ?", (quadra_id,))
+    principal = (principal or "").strip()
+    urls = []
+    for url in fotos:
+        url = (url or "").strip()
+        if url and url != principal and url not in urls:
+            urls.append(url)
+    conexao.executemany(
+        "INSERT INTO fotos_quadra (quadra_id, url, ordem) VALUES (?, ?, ?)",
+        [(quadra_id, url, ordem) for ordem, url in enumerate(urls[:5], start=1)],
+    )
+
+
 def excluir_quadra(quadra_id, owner_id):
+    """Desativa a quadra, cancela reservas futuras e preserva o histórico dos jogadores."""
     with conectar() as conexao:
+        conexao.execute("BEGIN IMMEDIATE")
         quadra = conexao.execute(
-            "SELECT nome FROM quadras WHERE id = ? AND owner_id = ?",
+            "SELECT nome FROM quadras WHERE id = ? AND owner_id = ? AND ativa = 1",
             (quadra_id, owner_id),
         ).fetchone()
         if quadra is None:
             return False
-        jogadores = conexao.execute(
-            """SELECT DISTINCT jogador_id FROM reservas
+        ativas = conexao.execute(
+            """SELECT id, jogador_id, data, hora FROM reservas
                WHERE quadra_id = ? AND status IN ('pendente', 'aceita')""",
             (quadra_id,),
         ).fetchall()
-        conexao.executemany(
-            """INSERT INTO notificacoes (usuario_id, titulo, mensagem, rota)
-               VALUES (?, ?, ?, ?)""",
-            [
-                (
-                    jogador["jogador_id"],
-                    "Quadra removida",
-                    f"A quadra {quadra['nome']} foi removida. Sua reserva ativa foi cancelada.",
-                    "/minhas-reservas",
-                )
-                for jogador in jogadores
-            ],
+        for reserva in ativas:
+            conexao.execute("UPDATE reservas SET status = 'cancelada' WHERE id = ?", (reserva["id"],))
+            conexao.execute(
+                "UPDATE pagamentos SET status = 'cancelado' WHERE reserva_id = ?", (reserva["id"],)
+            )
+            _notificar(
+                conexao,
+                reserva["jogador_id"],
+                "Quadra removida",
+                f"A quadra {quadra['nome']} foi removida. Sua reserva de {_data_br(reserva['data'])} "
+                f"às {reserva['hora']} foi cancelada.",
+                "/minhas-reservas",
+            )
+            _avisar_racha(
+                conexao, reserva["id"], "Racha cancelado",
+                f"A quadra {quadra['nome']} foi removida e o racha de {_data_br(reserva['data'])} "
+                f"às {reserva['hora']} foi cancelado.",
+            )
+        conexao.execute(
+            "DELETE FROM horarios WHERE quadra_id = ? AND data >= ?",
+            (quadra_id, agora_local().date().isoformat()),
         )
-        cursor = conexao.execute(
-            "DELETE FROM quadras WHERE id = ? AND owner_id = ?", (quadra_id, owner_id)
-        )
-        return cursor.rowcount == 1
+        conexao.execute("DELETE FROM favoritos WHERE quadra_id = ?", (quadra_id,))
+        conexao.execute("UPDATE quadras SET ativa = 0 WHERE id = ?", (quadra_id,))
+        return True
 
 
 def solicitar_reserva(quadra_id, jogador_id, dia, data, hora, jogadores_previstos=10):
@@ -833,7 +871,7 @@ def solicitar_reserva(quadra_id, jogador_id, dia, data, hora, jogadores_previsto
         raise ValueError("A quantidade de jogadores deve ser de 2 a 22.")
     with conectar() as conexao:
         conexao.execute("BEGIN IMMEDIATE")
-        inicio = _inicio_horario_local(data, hora)
+        inicio = inicio_horario(data, hora)
         if inicio is None or inicio <= agora_local():
             return None
         cursor = conexao.execute(
@@ -845,7 +883,7 @@ def solicitar_reserva(quadra_id, jogador_id, dia, data, hora, jogadores_previsto
             return None
         local = conexao.execute(
             """SELECT owner_id, nome, preco_hora, duracao_slot, confirmacao_automatica
-               FROM quadras WHERE id = ?""",
+               FROM quadras WHERE id = ? AND ativa = 1""",
             (quadra_id,),
         ).fetchone()
         if local is None:
@@ -875,36 +913,30 @@ def solicitar_reserva(quadra_id, jogador_id, dia, data, hora, jogadores_previsto
             conexao.rollback()
             return None
         if confirmada_automaticamente:
-            conexao.executemany(
-                """INSERT INTO notificacoes (usuario_id, titulo, mensagem, rota)
-                   VALUES (?, ?, ?, ?)""",
-                [
-                    (
-                        jogador_id,
-                        "Reserva confirmada",
-                        f"Sua reserva para {local['nome']} em {data} às {hora} está confirmada.",
-                        "/minhas-reservas",
-                    ),
-                    (
-                        local["owner_id"],
-                        "Nova reserva confirmada",
-                        f"Uma reserva para {local['nome']} em {data} às {hora} foi confirmada automaticamente.",
-                        "/gestor",
-                    ),
-                ],
+            _notificar(
+                conexao, jogador_id, "Reserva confirmada",
+                f"Sua reserva para {local['nome']} em {_data_br(data)} às {hora} está confirmada.",
+                "/minhas-reservas",
+            )
+            _notificar(
+                conexao, local["owner_id"], "Nova reserva confirmada",
+                f"Uma reserva para {local['nome']} em {_data_br(data)} às {hora} foi confirmada automaticamente.",
+                "/gestor",
             )
         else:
-            conexao.execute(
-                """INSERT INTO notificacoes (usuario_id, titulo, mensagem, rota)
-                   VALUES (?, ?, ?, ?)""",
-                (
-                    local["owner_id"],
-                    "Nova solicitação de reserva",
-                    f"Uma reserva foi solicitada para {local['nome']} em {data} às {hora}.",
-                    "/gestor",
-                ),
+            _notificar(
+                conexao, local["owner_id"], "Nova solicitação de reserva",
+                f"Uma reserva foi solicitada para {local['nome']} em {_data_br(data)} às {hora}.",
+                "/gestor",
             )
         return reserva.lastrowid, confirmada_automaticamente
+
+
+def _hoje_e_hora():
+    """(hoje, hoje, HH:MM atual) para filtrar reservas que ainda não começaram."""
+    agora = agora_local()
+    hoje = agora.date().isoformat()
+    return hoje, hoje, agora.strftime("%H:%M")
 
 
 def listar_reservas_pendentes(owner_id):
@@ -917,8 +949,9 @@ def listar_reservas_pendentes(owner_id):
                JOIN quadras q ON q.id = r.quadra_id
                JOIN usuarios u ON u.id = r.jogador_id
                WHERE q.owner_id = ? AND r.status = 'pendente'
+                 AND (r.data > ? OR (r.data = ? AND r.hora > ?))
                ORDER BY r.criada_em, r.id""",
-            (owner_id,),
+            (owner_id, *_hoje_e_hora()),
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -1015,16 +1048,7 @@ def obter_grade_semana(quadra_id, owner_id, data_inicial):
     fim = inicio + timedelta(days=7)
     with conectar() as conexao:
         rows = conexao.execute(
-            """SELECT h.data, h.dia, h.hora, h.livre,
-                      CASE WHEN EXISTS (
-                          SELECT 1 FROM bloqueios b
-                          WHERE b.quadra_id = h.quadra_id AND b.data = h.data
-                            AND b.owner_id = ?
-                            AND b.hora_inicio < time(
-                                h.hora, '+' || q.duracao_slot || ' minutes'
-                            )
-                            AND b.hora_fim > h.hora
-                      ) THEN 1 ELSE 0 END AS bloqueado,
+            """SELECT h.data, h.dia, h.hora, h.livre, q.duracao_slot,
                       r.id AS reserva_id, r.status AS reserva_status,
                       r.duracao_minutos, r.valor_total,
                       COALESCE(NULLIF(u.nome_exibicao, ''), u.usuario) AS jogador,
@@ -1037,30 +1061,47 @@ def obter_grade_semana(quadra_id, owner_id, data_inicial):
                LEFT JOIN usuarios u ON u.id = r.jogador_id
                WHERE h.quadra_id = ? AND h.data >= ? AND h.data < ?
                ORDER BY h.hora, h.data""",
-            (owner_id, owner_id, quadra_id, inicio.isoformat(), fim.isoformat()),
+            (owner_id, quadra_id, inicio.isoformat(), fim.isoformat()),
         ).fetchall()
-        return [dict(row) for row in rows]
+        bloqueios = conexao.execute(
+            """SELECT data, hora_inicio, hora_fim FROM bloqueios
+               WHERE quadra_id = ? AND owner_id = ? AND data >= ? AND data < ?""",
+            (quadra_id, owner_id, inicio.isoformat(), fim.isoformat()),
+        ).fetchall()
+    resultado = []
+    for row in rows:
+        item = dict(row)
+        item["bloqueado"] = any(
+            b["data"] == item["data"]
+            and _sobrepoe(item["hora"], item["duracao_slot"], b["hora_inicio"], b["hora_fim"])
+            for b in bloqueios
+        )
+        resultado.append(item)
+    return resultado
 
 
 def criar_bloqueio(quadra_id, owner_id, data, hora_inicio, hora_fim, motivo):
-    """Bloqueia os slots sobrepostos após conferir dono e reservas ativas."""
+    """Bloqueia os slots sobrepostos após conferir dono e reservas ativas.
+
+    O fim "00:00" significa meia-noite, para permitir bloquear o último horário do dia.
+    """
     try:
         dia = date.fromisoformat(data)
-        inicio_hora = datetime.strptime(hora_inicio, "%H:%M").time()
-        fim_hora = datetime.strptime(hora_fim, "%H:%M").time()
+        inicio_minutos = _minutos(hora_inicio)
+        fim_minutos = _minutos(hora_fim, fim=True)
     except (TypeError, ValueError) as erro:
-        raise ValueError("Informe uma data e faixa de horários válidas.") from erro
-    if dia < agora_local().date() or inicio_hora >= fim_hora:
-        raise ValueError("A data deve ser atual ou futura e o horário final posterior ao inicial.")
+        raise ValueError("Informe uma data (AAAA-MM-DD) e uma faixa de horários válidas.") from erro
+    if dia < agora_local().date():
+        raise ValueError("A data do bloqueio deve ser hoje ou uma data futura.")
+    if inicio_minutos >= fim_minutos:
+        raise ValueError("O horário final deve ser posterior ao inicial.")
     if motivo not in ("Manutenção", "Uso próprio"):
         raise ValueError("Selecione manutenção ou uso próprio.")
 
-    inicio = datetime.combine(dia, inicio_hora).replace(tzinfo=FUSO_LOCAL)
-    fim = datetime.combine(dia, fim_hora).replace(tzinfo=FUSO_LOCAL)
     with conectar() as conexao:
         conexao.execute("BEGIN IMMEDIATE")
         quadra = conexao.execute(
-            "SELECT id, duracao_slot FROM quadras WHERE id = ? AND owner_id = ?",
+            "SELECT id, duracao_slot FROM quadras WHERE id = ? AND owner_id = ? AND ativa = 1",
             (quadra_id, owner_id),
         ).fetchone()
         if quadra is None:
@@ -1069,30 +1110,23 @@ def criar_bloqueio(quadra_id, owner_id, data, hora_inicio, hora_fim, motivo):
             "SELECT hora FROM horarios WHERE quadra_id = ? AND data = ? ORDER BY hora",
             (quadra_id, data),
         ).fetchall()
-        afetados = []
-        for slot in slots:
-            slot_inicio = _inicio_horario_local(data, slot["hora"])
-            if slot_inicio is None:
-                continue
-            slot_fim = slot_inicio + timedelta(minutes=quadra["duracao_slot"])
-            if slot_inicio < fim and slot_fim > inicio:
-                afetados.append(slot["hora"])
+        afetados = [
+            slot["hora"] for slot in slots
+            if _sobrepoe(slot["hora"], quadra["duracao_slot"], hora_inicio, hora_fim)
+        ]
         if not afetados:
             raise ValueError("Não há horários da agenda dentro da faixa selecionada.")
 
         reservas = conexao.execute(
-            """SELECT data, hora, duracao_minutos FROM reservas
-               WHERE quadra_id = ? AND data BETWEEN ? AND ?
-                 AND status IN ('pendente', 'aceita')""",
-            (quadra_id, (dia - timedelta(days=1)).isoformat(), data),
+            """SELECT hora, duracao_minutos FROM reservas
+               WHERE quadra_id = ? AND data = ? AND status IN ('pendente', 'aceita')""",
+            (quadra_id, data),
         ).fetchall()
-        for reserva in reservas:
-            reserva_inicio = _inicio_horario_local(reserva["data"], reserva["hora"])
-            if reserva_inicio is None:
-                continue
-            reserva_fim = reserva_inicio + timedelta(minutes=reserva["duracao_minutos"])
-            if reserva_inicio < fim and reserva_fim > inicio:
-                raise ValueError("Há reservas pendentes ou aceitas nessa faixa; resolva-as antes do bloqueio.")
+        if any(
+            _sobrepoe(reserva["hora"], reserva["duracao_minutos"], hora_inicio, hora_fim)
+            for reserva in reservas
+        ):
+            raise ValueError("Há reservas pendentes ou aceitas nessa faixa; resolva-as antes do bloqueio.")
 
         cursor = conexao.execute(
             """INSERT INTO bloqueios
@@ -1123,48 +1157,39 @@ def remover_bloqueio(bloqueio_id, owner_id):
     with conectar() as conexao:
         conexao.execute("BEGIN IMMEDIATE")
         bloqueio = conexao.execute(
-            """SELECT b.* FROM bloqueios b JOIN quadras q ON q.id = b.quadra_id
+            """SELECT b.*, q.duracao_slot FROM bloqueios b JOIN quadras q ON q.id = b.quadra_id
                WHERE b.id = ? AND b.owner_id = ? AND q.owner_id = ?""",
             (bloqueio_id, owner_id, owner_id),
         ).fetchone()
         if bloqueio is None:
             return False
-        slots = conexao.execute(
-            "SELECT hora FROM horarios WHERE quadra_id = ? AND data = ?",
-            (bloqueio["quadra_id"], bloqueio["data"]),
+        conexao.execute("DELETE FROM bloqueios WHERE id = ?", (bloqueio_id,))
+        quadra_id, data, duracao = bloqueio["quadra_id"], bloqueio["data"], bloqueio["duracao_slot"]
+        outros = conexao.execute(
+            "SELECT hora_inicio, hora_fim FROM bloqueios WHERE quadra_id = ? AND data = ?",
+            (quadra_id, data),
         ).fetchall()
-        inicio_bloqueio = _inicio_horario_local(bloqueio["data"], bloqueio["hora_inicio"])
-        fim_bloqueio = _inicio_horario_local(bloqueio["data"], bloqueio["hora_fim"])
-        conexao.execute("DELETE FROM bloqueios WHERE id = ? AND owner_id = ?", (bloqueio_id, owner_id))
-        quadra = conexao.execute(
-            "SELECT duracao_slot FROM quadras WHERE id = ? AND owner_id = ?",
-            (bloqueio["quadra_id"], owner_id),
-        ).fetchone()
-        if quadra is None:
-            return False
+        reservados = {
+            row["hora"]
+            for row in conexao.execute(
+                """SELECT hora FROM reservas WHERE quadra_id = ? AND data = ?
+                     AND status IN ('pendente', 'aceita')""",
+                (quadra_id, data),
+            )
+        }
+        slots = conexao.execute(
+            "SELECT hora FROM horarios WHERE quadra_id = ? AND data = ?", (quadra_id, data)
+        ).fetchall()
         for slot in slots:
-            slot_inicio = _inicio_horario_local(bloqueio["data"], slot["hora"])
-            if slot_inicio is None:
+            hora = slot["hora"]
+            if not _sobrepoe(hora, duracao, bloqueio["hora_inicio"], bloqueio["hora_fim"]):
                 continue
-            slot_fim = slot_inicio + timedelta(minutes=quadra["duracao_slot"])
-            if slot_inicio >= fim_bloqueio or slot_fim <= inicio_bloqueio:
-                continue
-            if slot_inicio <= agora_local():
-                continue
-            outros = conexao.execute(
-                """SELECT 1 FROM bloqueios
-                   WHERE quadra_id = ? AND data = ?
-                     AND hora_inicio < ? AND hora_fim > ? LIMIT 1""",
-                (bloqueio["quadra_id"], bloqueio["data"], slot_fim.strftime("%H:%M"), slot_inicio.strftime("%H:%M")),
-            ).fetchone()
-            reservado = conexao.execute(
-                """SELECT 1 FROM reservas WHERE quadra_id = ? AND data = ? AND hora = ?
-                     AND status IN ('pendente', 'aceita') LIMIT 1""",
-                (bloqueio["quadra_id"], bloqueio["data"], slot["hora"]),
-            ).fetchone()
+            ainda_bloqueado = any(
+                _sobrepoe(hora, duracao, outro["hora_inicio"], outro["hora_fim"]) for outro in outros
+            )
             conexao.execute(
                 "UPDATE horarios SET livre = ? WHERE quadra_id = ? AND data = ? AND hora = ?",
-                (int(outros is None and reservado is None), bloqueio["quadra_id"], bloqueio["data"], slot["hora"]),
+                (int(not ainda_bloqueado and hora not in reservados), quadra_id, data, hora),
             )
         return True
 
@@ -1172,6 +1197,7 @@ def remover_bloqueio(bloqueio_id, owner_id):
 def responder_reserva(reserva_id, owner_id, aceitar):
     status = "aceita" if aceitar else "recusada"
     with conectar() as conexao:
+        conexao.execute("BEGIN IMMEDIATE")
         reserva = conexao.execute(
             """SELECT r.id, r.quadra_id, r.jogador_id, r.data, r.hora,
                       r.valor_total, r.duracao_minutos, q.nome AS quadra
@@ -1180,6 +1206,9 @@ def responder_reserva(reserva_id, owner_id, aceitar):
             (reserva_id, owner_id),
         ).fetchone()
         if reserva is None:
+            return False
+        inicio = inicio_horario(reserva["data"], reserva["hora"])
+        if aceitar and (inicio is None or inicio <= agora_local()):
             return False
         conexao.execute("UPDATE reservas SET status = ? WHERE id = ?", (status, reserva_id))
         if not aceitar:
@@ -1201,11 +1230,12 @@ def responder_reserva(reserva_id, owner_id, aceitar):
                 f"Sua reserva para {reserva['quadra']} foi aprovada. "
                 "A forma de pagamento será combinada diretamente com o local nesta versão."
             )
-        conexao.execute(
-            """INSERT INTO notificacoes (usuario_id, titulo, mensagem, rota)
-               VALUES (?, ?, ?, ?)""",
-            (reserva["jogador_id"], titulo, mensagem, "/minhas-reservas"),
-        )
+        _notificar(conexao, reserva["jogador_id"], titulo, mensagem, "/minhas-reservas")
+        quando = f"{reserva['quadra']} em {_data_br(reserva['data'])} às {reserva['hora']}"
+        if aceitar:
+            _avisar_racha(conexao, reserva_id, "Racha confirmado", f"O gestor aprovou o racha de {quando}.")
+        else:
+            _avisar_racha(conexao, reserva_id, "Racha cancelado", f"O gestor recusou o pedido do racha de {quando}.")
         return True
 
 
@@ -1218,7 +1248,9 @@ def listar_reservas_jogador(jogador_id):
                       r.valor_total, r.duracao_minutos, r.jogadores_previstos,
                       p.status AS pagamento_status, a.id AS avaliacao_id,
                       COALESCE(NULLIF(g.nome_exibicao, ''), g.usuario) AS gestor_nome,
-                      g.telefone AS gestor_telefone
+                      g.telefone AS gestor_telefone, r.codigo_racha,
+                      (SELECT COUNT(*) FROM racha_participantes rp
+                       WHERE rp.reserva_id = r.id AND rp.status = 'confirmado') AS racha_confirmados
                FROM reservas r
                JOIN quadras q ON q.id = r.quadra_id
                LEFT JOIN usuarios g ON g.id = q.owner_id
@@ -1231,7 +1263,7 @@ def listar_reservas_jogador(jogador_id):
         resultado = []
         for row in rows:
             reserva = dict(row)
-            inicio = _inicio_horario_local(reserva["data"], reserva["hora"])
+            inicio = inicio_horario(reserva["data"], reserva["hora"])
             reserva["concluida"] = (
                 inicio is not None
                 and inicio + timedelta(minutes=reserva["duracao_minutos"]) <= agora
@@ -1260,7 +1292,7 @@ def avaliar_reserva(reserva_id, jogador_id, nota, comentario):
         if (
             reserva is None
             or reserva["status"] != "aceita"
-            or (inicio := _inicio_horario_local(reserva["data"], reserva["hora"])) is None
+            or (inicio := inicio_horario(reserva["data"], reserva["hora"])) is None
             or inicio + timedelta(minutes=reserva["duracao_minutos"]) > agora_local()
         ):
             return False
@@ -1275,23 +1307,10 @@ def avaliar_reserva(reserva_id, jogador_id, nota, comentario):
         except sqlite3.IntegrityError:
             return False
 
-        media = conexao.execute(
-            "SELECT AVG(nota) AS media FROM avaliacoes WHERE quadra_id = ?",
-            (reserva["quadra_id"],),
-        ).fetchone()["media"]
-        conexao.execute(
-            "UPDATE quadras SET estrelas = ?, nota = ? WHERE id = ?",
-            (int(media + 0.5), f"{media:.1f}".replace(".", ","), reserva["quadra_id"]),
-        )
-        conexao.execute(
-            """INSERT INTO notificacoes (usuario_id, titulo, mensagem, rota)
-               VALUES (?, ?, ?, ?)""",
-            (
-                reserva["owner_id"],
-                "Nova avaliação recebida",
-                f"{nota} estrelas para {reserva['quadra']}.",
-                f"/quadra/{reserva['quadra_id']}",
-            ),
+        # A nota média é calculada a partir de avaliacoes em listar_quadras.
+        _notificar(
+            conexao, reserva["owner_id"], "Nova avaliação recebida",
+            f"{nota} estrelas para {reserva['quadra']}.", f"/quadra/{reserva['quadra_id']}",
         )
     return True
 
@@ -1351,7 +1370,7 @@ def listar_ultimas_quadras_reservadas(jogador_id, limite=3):
                       (SELECT MAX(r3.criada_em) FROM reservas r3
                        WHERE r3.quadra_id = q.id AND r3.jogador_id = ?) AS reservado_em
                FROM quadras q
-               WHERE EXISTS (
+               WHERE q.ativa = 1 AND EXISTS (
                    SELECT 1 FROM reservas r
                    WHERE r.quadra_id = q.id AND r.jogador_id = ?
                )
@@ -1363,6 +1382,7 @@ def listar_ultimas_quadras_reservadas(jogador_id, limite=3):
 
 def cancelar_reserva(reserva_id, jogador_id):
     with conectar() as conexao:
+        conexao.execute("BEGIN IMMEDIATE")
         reserva = conexao.execute(
             """SELECT r.quadra_id, r.data, r.hora, r.status, q.owner_id, q.nome AS quadra
                FROM reservas r JOIN quadras q ON q.id = r.quadra_id
@@ -1373,7 +1393,7 @@ def cancelar_reserva(reserva_id, jogador_id):
             return False, "Esta reserva não pode mais ser cancelada."
 
         if reserva["status"] == "aceita":
-            inicio = _inicio_horario_local(reserva["data"], reserva["hora"])
+            inicio = inicio_horario(reserva["data"], reserva["hora"])
             if inicio is None or inicio - agora_local() < timedelta(hours=POLITICA_CANCELAMENTO_HORAS):
                 return False, (
                     "Reservas aceitas só podem ser canceladas com "
@@ -1390,15 +1410,15 @@ def cancelar_reserva(reserva_id, jogador_id):
             "UPDATE pagamentos SET status = 'cancelado' WHERE reserva_id = ?",
             (reserva_id,),
         )
-        conexao.execute(
-            """INSERT INTO notificacoes (usuario_id, titulo, mensagem, rota)
-               VALUES (?, ?, ?, ?)""",
-            (
-                reserva["owner_id"],
-                "Reserva cancelada pelo jogador",
-                f"A reserva de {reserva['quadra']} em {reserva['data']} às {reserva['hora']} foi cancelada.",
-                "/gestor",
-            ),
+        _notificar(
+            conexao, reserva["owner_id"], "Reserva cancelada pelo jogador",
+            f"A reserva de {reserva['quadra']} em {_data_br(reserva['data'])} às {reserva['hora']} foi cancelada.",
+            "/gestor",
+        )
+        _avisar_racha(
+            conexao, reserva_id, "Racha cancelado",
+            f"O racha de {reserva['quadra']} em {_data_br(reserva['data'])} às {reserva['hora']} "
+            "foi cancelado pelo responsável.",
         )
         return True, "Reserva cancelada e horário liberado."
 
@@ -1422,15 +1442,6 @@ def contar_notificacoes_nao_lidas(usuario_id):
         ).fetchone()[0]
 
 
-def marcar_notificacao_lida(notificacao_id, usuario_id):
-    with conectar() as conexao:
-        conexao.execute(
-            """UPDATE notificacoes SET lida_em = CURRENT_TIMESTAMP
-               WHERE id = ? AND usuario_id = ? AND lida_em IS NULL""",
-            (notificacao_id, usuario_id),
-        )
-
-
 def marcar_todas_notificacoes_lidas(usuario_id):
     with conectar() as conexao:
         conexao.execute(
@@ -1446,18 +1457,15 @@ def configurar_horarios(quadra_id, owner_id, abertura, fechamento, duracao_minut
         fechamento=fechamento,
         duracao_minutos=duracao_minutos,
     )
-    slots_novos = {
-        (dia["data"], slot["hora"])
-        for dia in grade
-        for slot in dia["slots"]
-    }
+    slots_novos = {(dia["data"], slot["hora"]) for dia in grade for slot in dia["slots"]}
     if not slots_novos:
         raise ValueError("O intervalo não gera nenhum horário de reserva.")
 
     hoje = agora_local().date().isoformat()
     with conectar() as conexao:
+        conexao.execute("BEGIN IMMEDIATE")
         quadra = conexao.execute(
-            "SELECT id FROM quadras WHERE id = ? AND owner_id = ?",
+            "SELECT id FROM quadras WHERE id = ? AND owner_id = ? AND ativa = 1",
             (quadra_id, owner_id),
         ).fetchone()
         if quadra is None:
@@ -1476,34 +1484,26 @@ def configurar_horarios(quadra_id, owner_id, abertura, fechamento, duracao_minut
                WHERE id = ? AND owner_id = ?""",
             (abertura, fechamento, duracao_minutos, quadra_id, owner_id),
         )
-        conexao.execute("DELETE FROM horarios WHERE quadra_id = ?", (quadra_id,))
+        # Dias passados ficam guardados para o cálculo de ocupação.
+        conexao.execute("DELETE FROM horarios WHERE quadra_id = ? AND data >= ?", (quadra_id, hoje))
         bloqueios = conexao.execute(
             """SELECT data, hora_inicio, hora_fim FROM bloqueios
-               WHERE quadra_id = ? AND owner_id = ?""",
-            (quadra_id, owner_id),
+               WHERE quadra_id = ? AND owner_id = ? AND data >= ?""",
+            (quadra_id, owner_id, hoje),
         ).fetchall()
+
+        def livre(data, hora):
+            if (data, hora) in ativos_chaves:
+                return 0
+            return int(not any(
+                b["data"] == data and _sobrepoe(hora, duracao_minutos, b["hora_inicio"], b["hora_fim"])
+                for b in bloqueios
+            ))
+
         conexao.executemany(
-            """INSERT INTO horarios (quadra_id, dia, data, hora, livre)
-               VALUES (?, ?, ?, ?, ?)""",
+            "INSERT INTO horarios (quadra_id, dia, data, hora, livre) VALUES (?, ?, ?, ?, ?)",
             [
-                (
-                    quadra_id,
-                    dia["dia"],
-                    dia["data"],
-                    slot["hora"],
-                    int(
-                        (dia["data"], slot["hora"]) not in ativos_chaves
-                        and not any(
-                            bloqueio["data"] == dia["data"]
-                            and _inicio_horario_local(dia["data"], slot["hora"])
-                            < _inicio_horario_local(dia["data"], bloqueio["hora_fim"])
-                            and _inicio_horario_local(dia["data"], slot["hora"])
-                            + timedelta(minutes=duracao_minutos)
-                            > _inicio_horario_local(dia["data"], bloqueio["hora_inicio"])
-                            for bloqueio in bloqueios
-                        )
-                    ),
-                )
+                (quadra_id, dia["dia"], dia["data"], slot["hora"], livre(dia["data"], slot["hora"]))
                 for dia in grade
                 for slot in dia["slots"]
             ],
@@ -1511,24 +1511,56 @@ def configurar_horarios(quadra_id, owner_id, abertura, fechamento, duracao_minut
     return True
 
 
-def renovar_grade_horarios():
-    """Completa os próximos 14 dias preservando os estados já gravados."""
+def _expirar_pedidos_pendentes(conexao, agora):
+    """Recusa pedidos pendentes cujo horário já começou sem resposta do gestor."""
+    hoje, hora = agora.date().isoformat(), agora.strftime("%H:%M")
+    vencidas = conexao.execute(
+        """SELECT r.id, r.jogador_id, r.data, r.hora, q.nome AS quadra
+           FROM reservas r JOIN quadras q ON q.id = r.quadra_id
+           WHERE r.status = 'pendente' AND (r.data < ? OR (r.data = ? AND r.hora <= ?))""",
+        (hoje, hoje, hora),
+    ).fetchall()
+    for reserva in vencidas:
+        conexao.execute("UPDATE reservas SET status = 'recusada' WHERE id = ?", (reserva["id"],))
+        _notificar(
+            conexao, reserva["jogador_id"], "Pedido expirado",
+            f"O gestor não respondeu ao pedido para {reserva['quadra']} em "
+            f"{_data_br(reserva['data'])} às {reserva['hora']} a tempo.",
+            "/minhas-reservas",
+        )
+        _avisar_racha(
+            conexao, reserva["id"], "Racha cancelado",
+            f"O pedido do racha de {reserva['quadra']} em {_data_br(reserva['data'])} expirou sem resposta.",
+        )
+
+
+def renovar_grade_horarios(forcar=False):
+    """Completa os próximos dias preservando os estados já gravados.
+
+    Roda no máximo uma vez por dia (ou sempre, com forcar=True): apaga horários com mais de
+    DIAS_HISTORICO dias, cria os que faltam e expira pedidos pendentes vencidos.
+    """
     agora = agora_local()
-    hoje = agora.date().isoformat()
+    hoje = agora.date()
+    if not forcar and _ultima_renovacao["data"] == hoje:
+        with conectar() as conexao:
+            _expirar_pedidos_pendentes(conexao, agora)
+        return
+    limite_historico = (hoje - timedelta(days=DIAS_HISTORICO)).isoformat()
     with conectar() as conexao:
+        conexao.execute("DELETE FROM horarios WHERE data < ? OR date(data) IS NULL", (limite_historico,))
         quadras = conexao.execute(
-            "SELECT id, abertura, fechamento, duracao_slot FROM quadras"
+            "SELECT id, abertura, fechamento, duracao_slot FROM quadras WHERE ativa = 1"
         ).fetchall()
         for quadra in quadras:
-            grade = gerar_grade_horarios(
-                abertura=quadra["abertura"],
-                fechamento=quadra["fechamento"],
-                duracao_minutos=quadra["duracao_slot"],
-            )
-            conexao.execute(
-                "DELETE FROM horarios WHERE quadra_id = ? AND data < ?",
-                (quadra["id"], hoje),
-            )
+            try:
+                grade = gerar_grade_horarios(
+                    abertura=quadra["abertura"],
+                    fechamento=quadra["fechamento"],
+                    duracao_minutos=quadra["duracao_slot"],
+                )
+            except ValueError:
+                continue  # Configuração antiga inválida: o gestor precisa ajustar a agenda.
             conexao.executemany(
                 """INSERT OR IGNORE INTO horarios (quadra_id, dia, data, hora, livre)
                    VALUES (?, ?, ?, ?, 1)""",
@@ -1538,32 +1570,33 @@ def renovar_grade_horarios():
                     for slot in dia["slots"]
                 ],
             )
-            conexao.execute(
-                """UPDATE horarios SET livre = 0
-                   WHERE quadra_id = ? AND data = ? AND hora <= ?""",
-                (quadra["id"], hoje, agora.strftime("%H:%M")),
-            )
+        _expirar_pedidos_pendentes(conexao, agora)
+    _ultima_renovacao["data"] = hoje
 
 
-def gerar_grade_horarios(dias_a_frente=14, abertura="08:00", fechamento="00:00", duracao_minutos=60):
+def gerar_grade_horarios(dias_a_frente=DIAS_GRADE, abertura="08:00", fechamento="00:00", duracao_minutos=60):
+    """Gera os slots diários; fechamento 00:00 significa meia-noite.
+
+    Horários que atravessam a meia-noite (ex.: 20:00–02:00) não são aceitos, porque cada
+    slot é gravado com a data do dia em que começa.
+    """
     nomes_dias = ("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom")
     hoje = agora_local().date()
     try:
-        inicio = int(abertura[:2]) * 60 + int(abertura[3:])
-        fim = int(fechamento[:2]) * 60 + int(fechamento[3:])
+        inicio = _minutos(abertura)
+        fim = _minutos(fechamento, fim=True)
     except (TypeError, ValueError, IndexError) as erro:
         raise ValueError("Informe horários válidos no formato HH:MM.") from erro
-    if not 0 <= inicio < 24 * 60 or not 0 <= fim < 24 * 60:
-        raise ValueError("Informe horários entre 00:00 e 23:59.")
     if fim <= inicio:
-        fim += 24 * 60
+        raise ValueError(
+            "O fechamento deve ser depois da abertura (escolha 24:00 para fechar à meia-noite)."
+        )
     if duracao_minutos not in (30, 60, 90, 120):
         raise ValueError("A duração deve ser de 30, 60, 90 ou 120 minutos.")
-    horarios = []
-    minuto = inicio
-    while minuto + duracao_minutos <= fim:
-        horarios.append(f"{(minuto // 60) % 24:02d}:{minuto % 60:02d}")
-        minuto += duracao_minutos
+    horarios = [
+        f"{minuto // 60:02d}:{minuto % 60:02d}"
+        for minuto in range(inicio, fim - duracao_minutos + 1, duracao_minutos)
+    ]
     return [
         {
             "dia": nomes_dias[(hoje + timedelta(days=offset)).weekday()],
@@ -1574,3 +1607,290 @@ def gerar_grade_horarios(dias_a_frente=14, abertura="08:00", fechamento="00:00",
     ]
 
 
+# --- Perfil do jogador -------------------------------------------------------------------------
+LIMITE_NOME = 40
+
+
+def _somente_digitos(texto):
+    return "".join(caractere for caractere in (texto or "") if caractere.isdigit())
+
+
+def obter_perfil(usuario_id):
+    """Dados da conta e números de uso do jogador (reservas, partidas, rachas...)."""
+    agora = agora_local().strftime("%Y-%m-%d %H:%M")
+    with conectar() as conexao:
+        usuario = conexao.execute(
+            "SELECT id, usuario, nome_exibicao, telefone, foto_url, tipo FROM usuarios WHERE id = ?",
+            (usuario_id,),
+        ).fetchone()
+        if usuario is None:
+            return None
+        numeros = conexao.execute(
+            """SELECT COUNT(*) AS reservas,
+                      COALESCE(SUM(status = 'aceita' AND data || ' ' || hora <= ?), 0) AS partidas,
+                      COALESCE(SUM(status IN ('pendente', 'aceita') AND data || ' ' || hora > ?), 0) AS proximas,
+                      COUNT(DISTINCT CASE WHEN status = 'aceita' THEN quadra_id END) AS quadras_diferentes
+               FROM reservas WHERE jogador_id = ?""",
+            (agora, agora, usuario_id),
+        ).fetchone()
+        rachas = conexao.execute(
+            "SELECT COUNT(*) FROM racha_participantes WHERE usuario_id = ? AND status = 'confirmado'",
+            (usuario_id,),
+        ).fetchone()[0]
+        avaliacoes = conexao.execute(
+            "SELECT COUNT(*) FROM avaliacoes WHERE jogador_id = ?", (usuario_id,)
+        ).fetchone()[0]
+        favoritas = conexao.execute(
+            "SELECT COUNT(*) FROM favoritos WHERE usuario_id = ?", (usuario_id,)
+        ).fetchone()[0]
+        preferida = conexao.execute(
+            """SELECT q.id, q.nome, COUNT(*) AS vezes
+               FROM reservas r JOIN quadras q ON q.id = r.quadra_id
+               WHERE r.jogador_id = ? AND r.status = 'aceita'
+               GROUP BY q.id ORDER BY vezes DESC, MAX(r.data) DESC LIMIT 1""",
+            (usuario_id,),
+        ).fetchone()
+    perfil = dict(usuario)
+    perfil["nome_exibicao"] = perfil["nome_exibicao"] or perfil["usuario"]
+    perfil.update(dict(numeros))
+    perfil.update(
+        rachas=rachas,
+        avaliacoes=avaliacoes,
+        favoritas=favoritas,
+        quadra_preferida=dict(preferida) if preferida else None,
+    )
+    return perfil
+
+
+def atualizar_perfil(usuario_id, nome_exibicao, telefone, foto_url=None):
+    """Atualiza nome, telefone e (opcionalmente) a foto. Levanta ValueError se inválido."""
+    nome = (nome_exibicao or "").strip()
+    if not nome:
+        raise ValueError("Informe como você quer ser chamado.")
+    if len(nome) > LIMITE_NOME:
+        raise ValueError(f"O nome pode ter no máximo {LIMITE_NOME} caracteres.")
+    digitos = _somente_digitos(telefone)
+    if digitos and not 10 <= len(digitos) <= 13:
+        raise ValueError("Informe o WhatsApp com DDD, por exemplo (49) 99999-9999.")
+    telefone = (telefone or "").strip() if digitos else ""
+    with conectar() as conexao:
+        if foto_url is None:
+            cursor = conexao.execute(
+                "UPDATE usuarios SET nome_exibicao = ?, telefone = ? WHERE id = ?",
+                (nome, telefone, usuario_id),
+            )
+        else:
+            cursor = conexao.execute(
+                "UPDATE usuarios SET nome_exibicao = ?, telefone = ?, foto_url = ? WHERE id = ?",
+                (nome, telefone, foto_url, usuario_id),
+            )
+        if cursor.rowcount != 1:
+            raise ValueError("Conta não encontrada.")
+    dados = {"nome_exibicao": nome, "telefone": telefone}
+    if foto_url is not None:
+        dados["foto_url"] = foto_url
+    return dados
+
+
+# --- Racha (dividir o valor da reserva) ------------------------------------------------------
+SQL_RACHA = """SELECT r.id, r.jogador_id, r.data, r.hora, r.status, r.valor_total,
+                      r.duracao_minutos, r.jogadores_previstos, r.codigo_racha,
+                      q.id AS quadra_id, q.nome AS quadra, q.endereco,
+                      COALESCE(NULLIF(u.nome_exibicao, ''), u.usuario) AS dono_nome,
+                      u.foto_url AS dono_foto
+               FROM reservas r
+               JOIN quadras q ON q.id = r.quadra_id
+               JOIN usuarios u ON u.id = r.jogador_id"""
+
+
+def _formatar_valor(valor):
+    return f"R$ {valor:.2f}".replace(".", ",")
+
+
+def _racha_aberto(reserva):
+    inicio = inicio_horario(reserva["data"], reserva["hora"])
+    return reserva["status"] in ("pendente", "aceita") and inicio is not None and inicio > agora_local()
+
+
+def _confirmados(conexao, reserva_id):
+    return conexao.execute(
+        "SELECT COUNT(*) FROM racha_participantes WHERE reserva_id = ? AND status = 'confirmado'",
+        (reserva_id,),
+    ).fetchone()[0]
+
+
+def codigo_do_racha(reserva_id, dono_id):
+    """Devolve (criando se preciso) o código do link de convite da reserva do jogador."""
+    with conectar() as conexao:
+        conexao.execute("BEGIN IMMEDIATE")
+        reserva = conexao.execute(
+            SQL_RACHA + " WHERE r.id = ? AND r.jogador_id = ?", (reserva_id, dono_id)
+        ).fetchone()
+        if reserva is None:
+            raise ValueError("Reserva não encontrada.")
+        if reserva["codigo_racha"]:
+            return reserva["codigo_racha"]
+        if not _racha_aberto(reserva):
+            raise ValueError("Só dá para rachar reservas ativas que ainda não começaram.")
+        while True:
+            codigo = secrets.token_urlsafe(6)
+            try:
+                conexao.execute("UPDATE reservas SET codigo_racha = ? WHERE id = ?", (codigo, reserva_id))
+                return codigo
+            except sqlite3.IntegrityError:
+                continue  # Código repetido (raríssimo): sorteia outro.
+
+
+def obter_racha(codigo, usuario_id):
+    """Detalhes do racha para a tela /racha/<codigo>, do ponto de vista de `usuario_id`."""
+    with conectar() as conexao:
+        reserva = conexao.execute(SQL_RACHA + " WHERE r.codigo_racha = ?", (codigo,)).fetchone()
+        if reserva is None:
+            return None
+        participantes = [
+            dict(linha)
+            for linha in conexao.execute(
+                """SELECT p.usuario_id, p.status, u.usuario, u.foto_url,
+                          COALESCE(NULLIF(u.nome_exibicao, ''), u.usuario) AS nome
+                   FROM racha_participantes p JOIN usuarios u ON u.id = p.usuario_id
+                   WHERE p.reserva_id = ?
+                   ORDER BY p.status = 'confirmado' DESC, p.criado_em""",
+                (reserva["id"],),
+            )
+        ]
+    racha = dict(reserva)
+    confirmados = sum(1 for p in participantes if p["status"] == "confirmado")
+    pessoas = 1 + confirmados  # o responsável pela reserva também paga a parte dele
+    meu = next((p["status"] for p in participantes if p["usuario_id"] == usuario_id), None)
+    racha.update(
+        participantes=participantes,
+        pessoas=pessoas,
+        valor_por_pessoa=round(racha["valor_total"] / pessoas, 2),
+        vagas=max(0, racha["jogadores_previstos"] - pessoas),
+        aberto=_racha_aberto(racha),
+        papel="dono" if usuario_id == racha["jogador_id"] else meu,
+    )
+    return racha
+
+
+def entrar_no_racha(codigo, usuario_id):
+    """Confirma o jogador no racha. Devolve False se ele já estava confirmado."""
+    with conectar() as conexao:
+        conexao.execute("BEGIN IMMEDIATE")
+        reserva = conexao.execute(SQL_RACHA + " WHERE r.codigo_racha = ?", (codigo,)).fetchone()
+        if reserva is None:
+            raise ValueError("Convite de racha não encontrado.")
+        usuario = conexao.execute(
+            "SELECT tipo, COALESCE(NULLIF(nome_exibicao, ''), usuario) AS nome FROM usuarios WHERE id = ?",
+            (usuario_id,),
+        ).fetchone()
+        if usuario is None or usuario["tipo"] != "jogador":
+            raise ValueError("Só contas de jogador podem entrar em um racha.")
+        if usuario_id == reserva["jogador_id"]:
+            raise ValueError("Você é o responsável por esta reserva.")
+        if not _racha_aberto(reserva):
+            raise ValueError("Este racha já foi encerrado.")
+        atual = conexao.execute(
+            "SELECT status FROM racha_participantes WHERE reserva_id = ? AND usuario_id = ?",
+            (reserva["id"], usuario_id),
+        ).fetchone()
+        if atual is not None and atual["status"] == "confirmado":
+            return False
+        if 1 + _confirmados(conexao, reserva["id"]) >= reserva["jogadores_previstos"]:
+            raise ValueError("O racha já está completo.")
+        conexao.execute(
+            """INSERT INTO racha_participantes (reserva_id, usuario_id, status) VALUES (?, ?, 'confirmado')
+               ON CONFLICT (reserva_id, usuario_id) DO UPDATE SET status = 'confirmado'""",
+            (reserva["id"], usuario_id),
+        )
+        pessoas = 1 + _confirmados(conexao, reserva["id"])  # já conta quem acabou de entrar
+        _notificar(
+            conexao, reserva["jogador_id"], "Novo jogador no racha",
+            f"{usuario['nome']} entrou no racha de {reserva['quadra']} em {_data_br(reserva['data'])} "
+            f"às {reserva['hora']}. Agora fica {_formatar_valor(reserva['valor_total'] / pessoas)} por pessoa.",
+            f"/racha/{codigo}",
+        )
+        return True
+
+
+def sair_do_racha(codigo, usuario_id):
+    with conectar() as conexao:
+        conexao.execute("BEGIN IMMEDIATE")
+        reserva = conexao.execute(SQL_RACHA + " WHERE r.codigo_racha = ?", (codigo,)).fetchone()
+        if reserva is None:
+            return False
+        nome = conexao.execute(
+            "SELECT COALESCE(NULLIF(nome_exibicao, ''), usuario) FROM usuarios WHERE id = ?", (usuario_id,)
+        ).fetchone()
+        cursor = conexao.execute(
+            "DELETE FROM racha_participantes WHERE reserva_id = ? AND usuario_id = ? AND status = 'confirmado'",
+            (reserva["id"], usuario_id),
+        )
+        if cursor.rowcount != 1:
+            return False
+        if _racha_aberto(reserva):
+            _notificar(
+                conexao, reserva["jogador_id"], "Jogador saiu do racha",
+                f"{nome[0]} saiu do racha de {reserva['quadra']} em {_data_br(reserva['data'])} às {reserva['hora']}.",
+                f"/racha/{codigo}",
+            )
+        return True
+
+
+def convidar_para_racha(reserva_id, dono_id, usuario_convidado):
+    """Chama outro jogador pelo nome de usuário; ele recebe uma notificação com o link."""
+    codigo = codigo_do_racha(reserva_id, dono_id)
+    with conectar() as conexao:
+        conexao.execute("BEGIN IMMEDIATE")
+        reserva = conexao.execute(SQL_RACHA + " WHERE r.id = ?", (reserva_id,)).fetchone()
+        alvo = conexao.execute(
+            "SELECT id, tipo, usuario FROM usuarios WHERE usuario = ? COLLATE NOCASE",
+            ((usuario_convidado or "").strip().lstrip("@"),),
+        ).fetchone()
+        if alvo is None:
+            raise ValueError("Nenhum jogador encontrado com esse usuário.")
+        if alvo["tipo"] != "jogador":
+            raise ValueError("Só dá para chamar contas de jogador.")
+        if alvo["id"] == dono_id:
+            raise ValueError("Você já está neste racha.")
+        atual = conexao.execute(
+            "SELECT status FROM racha_participantes WHERE reserva_id = ? AND usuario_id = ?",
+            (reserva_id, alvo["id"]),
+        ).fetchone()
+        if atual is not None and atual["status"] == "confirmado":
+            raise ValueError(f"{alvo['usuario']} já está no racha.")
+        if atual is None:
+            conexao.execute(
+                "INSERT INTO racha_participantes (reserva_id, usuario_id, status) VALUES (?, ?, 'convidado')",
+                (reserva_id, alvo["id"]),
+            )
+        pessoas = 2 + _confirmados(conexao, reserva_id)  # se ele entrar
+        _notificar(
+            conexao, alvo["id"], "Convite para racha",
+            f"{reserva['dono_nome']} chamou você para rachar {reserva['quadra']} em "
+            f"{_data_br(reserva['data'])} às {reserva['hora']} "
+            f"(cerca de {_formatar_valor(reserva['valor_total'] / pessoas)} por pessoa).",
+            f"/racha/{codigo}",
+        )
+        return alvo["usuario"]
+
+
+def listar_rachas_jogador(usuario_id):
+    """Reservas de outros jogadores em que `usuario_id` entrou no racha (ainda por jogar)."""
+    agora = agora_local().strftime("%Y-%m-%d %H:%M")
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            SQL_RACHA
+            + """ JOIN racha_participantes p ON p.reserva_id = r.id
+               WHERE p.usuario_id = ? AND p.status = 'confirmado'
+                 AND r.status IN ('pendente', 'aceita') AND r.data || ' ' || r.hora > ?
+               ORDER BY r.data, r.hora""",
+            (usuario_id, agora),
+        ).fetchall()
+        rachas = []
+        for linha in linhas:
+            racha = dict(linha)
+            pessoas = 1 + _confirmados(conexao, racha["id"])
+            racha.update(pessoas=pessoas, valor_por_pessoa=round(racha["valor_total"] / pessoas, 2))
+            rachas.append(racha)
+    return rachas

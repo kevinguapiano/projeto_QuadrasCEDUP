@@ -1,87 +1,70 @@
-"""Telas da aplicação Quadra Search."""
-
-from ui.tema import ESPACAMENTO_1, ESPACAMENTO_2, ESPACAMENTO_3
-from ui.tema import TAMANHO_TITULO_TELA, TAMANHO_TITULO_CARTAO, TAMANHO_TEXTO, TAMANHO_LEGENDA
-from ui.tema import RAIO_CARTAO, RAIO_CONTROLE, RAIO_CHIP
-
-import math
-import sqlite3
-import sqlite3
-import urllib.parse
-from datetime import datetime
+"""Painel do gestor: indicadores, próximos jogos, quadras e solicitações pendentes."""
 
 import flet as ft
 
 from database import (
-    listar_reservas_pendentes,
     listar_proximos_jogos,
+    listar_quadras_gestor,
+    listar_reservas_pendentes,
     responder_reserva,
     resumo_gestor,
 )
-
 from ui.componentes import (
     botao_principal,
     cartao,
-    formatar_preco,
-    exibir_data,
     estado_vazio,
+    exibir_data,
+    formatar_preco,
+    link_whatsapp,
+    numero_whatsapp,
 )
-
 from ui.tema import (
     AMBAR,
+    ESPACAMENTO_1,
+    ESPACAMENTO_2,
+    ESPACAMENTO_3,
     FUNDO,
     LARANJA,
+    RAIO_CONTROLE,
+    SUPERFICIE_ELEVADA,
+    TAMANHO_LEGENDA,
+    TAMANHO_TITULO_CARTAO,
+    TAMANHO_TITULO_TELA,
     TEXTO,
     TEXTO_ESCURO,
     TEXTO_SUAVE,
     VERDE,
-    SUPERFICIE_ELEVADA,
     VERMELHO_SUAVE,
 )
 
+
 def abrir_dialogo_reserva(ctx, reserva):
-    page = ctx.page
-    sessao_usuario = ctx.sessao_usuario
-    estado_busca = ctx.estado_busca
-    dialogo_reserva_aberto = ctx.dialogo_reserva_aberto
-    botao_notificacao_atual = ctx.botao_notificacao_atual
-    reserva_rapida = ctx.reserva_rapida
-    navegar = ctx.navegar
-    acoes_appbar = ctx.acoes_appbar
-    if dialogo_reserva_aberto["id"] == reserva["id"]:
+    if ctx.dialogo_reserva_id == reserva["id"]:
         return
-    dialogo_reserva_aberto["id"] = reserva["id"]
+    ctx.dialogo_reserva_id = reserva["id"]
 
     def decidir(aceitar):
-        page.pop_dialog()
-        dialogo_reserva_aberto["id"] = None
+        ctx.fechar_dialogo()
+        ctx.dialogo_reserva_id = None
         try:
-            sucesso = responder_reserva(
-                reserva["id"], sessao_usuario["id"], aceitar
-            )
-        except sqlite3.Error:
-            page.snack_bar = ft.SnackBar(ft.Text("Não foi possível atualizar a reserva. Tente novamente."))
-            page.snack_bar.open = True
-            ctx.reconstruir_rota(page.route)
+            sucesso = responder_reserva(reserva["id"], ctx.sessao_usuario["id"], aceitar)
+        except Exception:
+            ctx.avisar("Não foi possível atualizar a reserva. Tente novamente.")
+            ctx.reconstruir_rota()
             return
         if sucesso:
-            for quadra in ctx.quadras:
-                if quadra["id"] == reserva["quadra_id"]:
-                    for dia in quadra["grade_horarios"]:
-                        if dia["data"] == reserva["data"]:
-                            for slot in dia["slots"]:
-                                if slot["hora"] == reserva["hora"]:
-                                    slot["livre"] = not aceitar
-            resultado = "Reserva aprovada." if aceitar else "Reserva recusada; horário liberado."
-            page.snack_bar = ft.SnackBar(ft.Text(resultado))
+            ctx.avisar("Reserva aprovada." if aceitar else "Reserva recusada; horário liberado.")
         else:
-            page.snack_bar = ft.SnackBar(
-                ft.Text("Esta solicitação já foi processada ou não pertence às suas quadras.")
-            )
-        page.snack_bar.open = True
-        ctx.reconstruir_rota(page.route)
+            ctx.avisar("Esta solicitação já foi processada, expirou ou não pertence às suas quadras.")
+        ctx.reconstruir_rota()
 
-    page.show_dialog(
+    def fechar(e):
+        # "Depois": não reabre este pedido automaticamente; continua disponível em "Revisar".
+        ctx.fechar_dialogo()
+        ctx.dialogo_reserva_id = None
+        ctx.reservas_adiadas.add(reserva["id"])
+
+    ctx.abrir_dialogo(
         ft.AlertDialog(
             modal=True,
             title=ft.Text("Solicitação de reserva"),
@@ -92,6 +75,7 @@ def abrir_dialogo_reserva(ctx, reserva):
                 f"Total: {formatar_preco(reserva['valor_total'])}."
             ),
             actions=[
+                ft.TextButton("Depois", height=48, on_click=fechar),
                 ft.FilledButton(
                     "Recusar",
                     height=48,
@@ -101,21 +85,15 @@ def abrir_dialogo_reserva(ctx, reserva):
                 ),
                 botao_principal("Aceitar", lambda e: decidir(True), ft.Icons.CHECK, largura=150, cor=VERDE),
             ],
-            on_dismiss=lambda e: dialogo_reserva_aberto.update({"id": None}),
         )
     )
 
 def construir_tela_gestor(ctx):
-    page = ctx.page
     sessao_usuario = ctx.sessao_usuario
-    estado_busca = ctx.estado_busca
-    dialogo_reserva_aberto = ctx.dialogo_reserva_aberto
-    botao_notificacao_atual = ctx.botao_notificacao_atual
-    reserva_rapida = ctx.reserva_rapida
     navegar = ctx.navegar
-    acoes_appbar = ctx.acoes_appbar
     indicadores = resumo_gestor(sessao_usuario["id"])
     jogos_proximos = listar_proximos_jogos(sessao_usuario["id"])
+    nome = sessao_usuario.get("nome_exibicao") or sessao_usuario.get("usuario")
 
     header_gestor = cartao(
         content=ft.Row([
@@ -127,7 +105,7 @@ def construir_tela_gestor(ctx):
             ),
             ft.Column([
                 ft.Text(
-                    f"Olá, {sessao_usuario.get('nome_exibicao', sessao_usuario['usuario'])}",
+                    f"Olá, {nome}",
                     size=TAMANHO_TITULO_CARTAO, weight="bold",
                     color=TEXTO,
                 ),
@@ -155,8 +133,9 @@ def construir_tela_gestor(ctx):
     )
 
     def cartao_indicador(titulo, valor, legenda, icone, cor):
+        # 1 por linha no celular, 2 no tablet, 4 no computador.
         return ft.Container(
-            width=215,
+            col={"xs": 12, "sm": 6, "lg": 3},
             content=cartao(
                 ft.Column(
                     [
@@ -179,7 +158,7 @@ def construir_tela_gestor(ctx):
         ft.Column(
             [
                 ft.Text("Resumo do mês", size=TAMANHO_TITULO_CARTAO, weight="bold", color=TEXTO),
-                ft.Row(
+                ft.ResponsiveRow(
                     [
                         cartao_indicador(
                             "Reservas do mês", str(indicadores["reservas_mes"]),
@@ -200,7 +179,6 @@ def construir_tela_gestor(ctx):
                             ft.Icons.SCHEDULE, TEXTO_SUAVE,
                         ),
                     ],
-                    wrap=True,
                     spacing=ESPACAMENTO_2,
                     run_spacing=ESPACAMENTO_2,
                 ),
@@ -213,15 +191,11 @@ def construir_tela_gestor(ctx):
     lista_jogos = ft.Column(spacing=ESPACAMENTO_2)
     if jogos_proximos:
         for jogo in jogos_proximos:
-            telefone = "".join(caractere for caractere in (jogo["telefone"] or "") if caractere.isdigit())
-            if telefone and not telefone.startswith("55"):
-                telefone = "55" + telefone
             mensagem = (
                 f"Olá {jogo['jogador']}! Sua reserva confirmada para {jogo['quadra']} "
                 f"em {exibir_data(jogo['data'])} às {jogo['hora']}. Até lá!"
             )
-            destino_whatsapp = f"https://wa.me/{telefone}" if telefone else "https://wa.me/"
-            destino_whatsapp += f"?text={urllib.parse.quote(mensagem, safe='')}"
+            tem_telefone = numero_whatsapp(jogo["telefone"])
             lista_jogos.controls.append(
                 cartao(
                     ft.Row(
@@ -242,9 +216,15 @@ def construir_tela_gestor(ctx):
                                 expand=True,
                                 spacing=ESPACAMENTO_1,
                             ),
-                            ft.TextButton("WhatsApp", icon=ft.Icons.CHAT, url=destino_whatsapp, height=48),
+                            ft.TextButton(
+                                "WhatsApp",
+                                icon=ft.Icons.CHAT,
+                                url=link_whatsapp(mensagem, jogo["telefone"]) if tem_telefone else None,
+                                disabled=not tem_telefone,
+                                tooltip=None if tem_telefone else "O jogador não cadastrou um telefone.",
+                                height=48,
+                            ),
                         ],
-                        wrap=True,
                         run_spacing=ESPACAMENTO_1,
                     ),
                     padding=ESPACAMENTO_2,
@@ -274,15 +254,13 @@ def construir_tela_gestor(ctx):
         )
     )
 
-    minhas_quadras = [
-        quadra for quadra in ctx.quadras
-        if quadra.get("owner_id") == sessao_usuario["id"]
-    ]
+    minhas_quadras = listar_quadras_gestor(sessao_usuario["id"])
     linhas_quadras = ft.Column(spacing=ESPACAMENTO_1)
     if minhas_quadras:
         for quadra in minhas_quadras:
+            # No celular o nome fica em cima e os botões embaixo; no computador, lado a lado.
             linhas_quadras.controls.append(
-                ft.Row(
+                ft.ResponsiveRow(
                     [
                         ft.Column(
                             [
@@ -294,7 +272,7 @@ def construir_tela_gestor(ctx):
                                     size=TAMANHO_LEGENDA,
                                 ),
                             ],
-                            expand=True,
+                            col={"xs": 12, "md": 6},
                             spacing=ESPACAMENTO_1,
                         ),
                         ft.Row(
@@ -311,13 +289,21 @@ def construir_tela_gestor(ctx):
                                     height=48,
                                     on_click=lambda e, q_id=quadra["id"]: navegar(f"/agenda/{q_id}"),
                                 ),
+                                ft.IconButton(
+                                    icon=ft.Icons.DELETE_OUTLINE,
+                                    icon_color=VERMELHO_SUAVE,
+                                    tooltip="Excluir quadra",
+                                    on_click=lambda e, q=quadra: ctx.excluir_quadra(q["id"], q["nome"]),
+                                ),
                             ],
+                            col={"xs": 12, "md": 6},
                             wrap=True,
                             spacing=ESPACAMENTO_1,
+                            alignment=ft.MainAxisAlignment.END,
                         ),
                     ],
-                    wrap=True,
                     run_spacing=ESPACAMENTO_1,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 )
             )
     else:
@@ -369,11 +355,10 @@ def construir_tela_gestor(ctx):
                             ft.OutlinedButton(
                                 "Revisar",
                                 height=48,
-                                on_click=lambda e, item=reserva: abrir_dialogo_reserva(item),
+                                on_click=lambda e, item=reserva: abrir_dialogo_reserva(ctx, item),
                                 width=100,
                             ),
                         ],
-                        wrap=True,
                         run_spacing=ESPACAMENTO_1,
                     ),
                 )
@@ -403,15 +388,16 @@ def construir_tela_gestor(ctx):
         )
     )
 
-    if page.route == "/gestor" and reservas_pendentes:
-        abrir_dialogo_reserva(ctx, reservas_pendentes[0])
+    nao_adiadas = [item for item in reservas_pendentes if item["id"] not in ctx.reservas_adiadas]
+    if ctx.page.route == "/gestor" and nao_adiadas:
+        abrir_dialogo_reserva(ctx, nao_adiadas[0])
 
     return ft.View(
         [
             ft.AppBar(
                 title=ft.Text("Painel do gestor"),
                 bgcolor=ft.Colors.TRANSPARENT,
-                actions=acoes_appbar(),
+                actions=ctx.acoes_appbar(),
             ),
             ft.Container(
                 content=ft.Column(

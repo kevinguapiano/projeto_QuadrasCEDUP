@@ -1,6 +1,8 @@
 """Proteção de acesso e montagem da pilha de telas por rota."""
 
 import asyncio
+import re
+import time
 import sqlite3
 
 import flet as ft
@@ -14,7 +16,55 @@ from telas.home import construir_tela_home
 from telas.login import construir_tela_login
 from telas.minhas_reservas import construir_tela_minhas_reservas
 from telas.notificacoes import construir_tela_notificacoes
+from telas.perfil import construir_tela_perfil
+from telas.racha import construir_tela_racha
 from ui.tema import FUNDO, LARANJA, TEXTO, TEXTO_SUAVE
+
+# Para cada perfil: tela-base da pilha, rotas fixas e rotas com ID numérico no final.
+PERFIS = {
+    "gestor": {
+        "base": construir_tela_gestor,
+        "rota_base": "/gestor",
+        "fixas": {
+            "/cadastrar": construir_tela_cadastro,
+            "/home": construir_tela_home,
+            "/notificacoes": construir_tela_notificacoes,
+        },
+        "com_id": {
+            "/agenda/": construir_tela_agenda,
+            "/editar-quadra/": construir_tela_editar_quadra,
+            "/quadra/": construir_tela_detalhes,
+        },
+    },
+    "jogador": {
+        "base": construir_tela_home,
+        "rota_base": "/home",
+        "fixas": {
+            "/minhas-reservas": construir_tela_minhas_reservas,
+            "/notificacoes": construir_tela_notificacoes,
+            "/perfil": construir_tela_perfil,
+        },
+        "com_id": {"/quadra/": construir_tela_detalhes},
+        "com_codigo": {"/racha/": construir_tela_racha},
+    },
+}
+CODIGO_VALIDO = re.compile(r"[A-Za-z0-9_-]{4,32}")
+
+
+def _tela_centralizada(controles, rota):
+    return ft.View(
+        [
+            ft.Container(
+                content=ft.Column(
+                    controles, horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12
+                ),
+                alignment=ft.Alignment(0, 0),
+                expand=True,
+            )
+        ],
+        route=rota,
+        bgcolor=FUNDO,
+    )
 
 
 def mudar_rota(ctx, e=None):
@@ -23,28 +73,27 @@ def mudar_rota(ctx, e=None):
         _montar_rota(ctx)
         return
 
+    espera = ctx.fechando_dialogo_ate - time.monotonic()
+    if espera > 0:
+        # Só troca a View depois que o diálogo terminar de fechar.
+        async def depois():
+            await asyncio.sleep(espera)
+            mudar_rota(ctx, e)
+
+        page.run_task(depois)
+        return
+
     ctx.geracao_carregamento += 1
     geracao = ctx.geracao_carregamento
     rota_solicitada = page.route or "/"
     page.views.clear()
     page.views.append(
-        ft.View(
+        _tela_centralizada(
             [
-                ft.Container(
-                    content=ft.Column(
-                        [
-                            ft.ProgressRing(color=LARANJA, width=40, height=40),
-                            ft.Text("Carregando…", color=TEXTO_SUAVE, size=14),
-                        ],
-                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                        spacing=16,
-                    ),
-                    alignment=ft.Alignment(0, 0),
-                    expand=True,
-                )
+                ft.ProgressRing(color=LARANJA, width=40, height=40),
+                ft.Text("Carregando…", color=TEXTO_SUAVE, size=14),
             ],
-            route=rota_solicitada,
-            bgcolor=FUNDO,
+            rota_solicitada,
         )
     )
     page.update()
@@ -61,103 +110,56 @@ async def _montar_rota_apos_loading(ctx, geracao, rota_solicitada):
         page = ctx.page
         page.views.clear()
         page.views.append(
-            ft.View(
+            _tela_centralizada(
                 [
-                    ft.Container(
-                        content=ft.Column(
-                            [
-                                ft.Icon(ft.Icons.CLOUD_OFF, color=TEXTO_SUAVE, size=40),
-                                ft.Text("Não foi possível carregar esta tela", color=TEXTO, size=18, weight="bold"),
-                                ft.Text("Verifique sua conexão local e tente novamente.", color=TEXTO_SUAVE, size=14),
-                                ft.OutlinedButton("Tentar novamente", on_click=lambda e: mudar_rota(ctx), height=48),
-                            ],
-                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                            spacing=8,
-                        ),
-                        alignment=ft.Alignment(0, 0),
-                        expand=True,
-                    )
+                    ft.Icon(ft.Icons.CLOUD_OFF, color=TEXTO_SUAVE, size=40),
+                    ft.Text("Não foi possível carregar esta tela", color=TEXTO, size=18, weight="bold"),
+                    ft.Text("Verifique o banco de dados local e tente novamente.", color=TEXTO_SUAVE, size=14),
+                    ft.OutlinedButton("Tentar novamente", on_click=lambda e: mudar_rota(ctx), height=48),
                 ],
-                route=ctx.page.route,
-                bgcolor=FUNDO,
+                ctx.page.route,
             )
         )
         page.update()
 
 
+def _resolver_rota(perfil, rota):
+    """Devolve (construtor, id) da tela pedida ou (None, None) para a rota-base."""
+    if rota in perfil["fixas"]:
+        return perfil["fixas"][rota], None
+    for prefixo, construtor in perfil["com_id"].items():
+        if rota.startswith(prefixo):
+            sufixo = rota[len(prefixo):]
+            if sufixo.isdigit():
+                return construtor, int(sufixo)
+    for prefixo, construtor in perfil.get("com_codigo", {}).items():
+        if rota.startswith(prefixo) and CODIGO_VALIDO.fullmatch(rota[len(prefixo):]):
+            return construtor, rota[len(prefixo):]
+    return None, None
+
+
 def _montar_rota(ctx):
     page = ctx.page
-    sessao_usuario = ctx.sessao_usuario
     page.views.clear()
 
-    # Proteção de rotas: se não houver login efetuado, força exibição do Login.
-    if sessao_usuario["tipo"] is None:
+    # Sem login efetuado, qualquer rota mostra o Login.
+    perfil = PERFIS.get(ctx.sessao_usuario["tipo"])
+    if perfil is None:
+        if (page.route or "").startswith("/racha/"):
+            # Link de convite aberto sem login: depois de entrar, o jogador volta para ele.
+            ctx.rota_pendente = page.route
         page.views.append(construir_tela_login(ctx))
         page.update()
         return
 
-    # IDs inválidos ou rotas desconhecidas retornam para uma tela segura.
-    if page.route.startswith("/quadra/"):
-        try:
-            int(page.route.rsplit("/", 1)[1])
-        except (ValueError, IndexError):
-            page.route = "/home"
-    if page.route.startswith("/agenda/"):
-        try:
-            int(page.route.rsplit("/", 1)[1])
-        except (ValueError, IndexError):
-            page.route = "/gestor"
-    if page.route.startswith("/editar-quadra/"):
-        try:
-            int(page.route.rsplit("/", 1)[1])
-        except (ValueError, IndexError):
-            page.route = "/gestor"
+    construtor, item_id = _resolver_rota(perfil, page.route or "/")
+    if construtor is None and page.route != perfil["rota_base"]:
+        # Rotas desconhecidas ou com ID inválido voltam para a tela inicial do perfil.
+        page.route = perfil["rota_base"]
 
-    if sessao_usuario["tipo"] == "gestor":
-        rota_permitida = (
-            page.route in ("/", "/gestor", "/cadastrar", "/home", "/notificacoes")
-            or page.route.startswith(("/quadra/", "/agenda/", "/editar-quadra/"))
-        )
-        if not rota_permitida:
-            page.route = "/gestor"
-    elif sessao_usuario["tipo"] == "jogador":
-        rota_permitida = (
-            page.route in ("/", "/home", "/minhas-reservas", "/notificacoes")
-            or page.route.startswith("/quadra/")
-        )
-        if not rota_permitida:
-            page.route = "/home"
-
-    # Pilha de telas para o perfil gestor.
-    if sessao_usuario["tipo"] == "gestor":
-        page.views.append(construir_tela_gestor(ctx))
-        if page.route == "/cadastrar":
-            page.views.append(construir_tela_cadastro(ctx))
-        elif page.route == "/home":
-            page.views.append(construir_tela_home(ctx))
-        elif page.route == "/notificacoes":
-            page.views.append(construir_tela_notificacoes(ctx))
-        elif page.route.startswith("/agenda/"):
-            agenda_id = int(page.route.rsplit("/", 1)[1])
-            page.views.append(construir_tela_agenda(ctx, agenda_id))
-        elif page.route.startswith("/editar-quadra/"):
-            quadra_id = int(page.route.rsplit("/", 1)[1])
-            page.views.append(construir_tela_editar_quadra(ctx, quadra_id))
-        elif page.route.startswith("/quadra/"):
-            quadra_id = int(page.route.rsplit("/", 1)[1])
-            page.views.append(construir_tela_detalhes(ctx, quadra_id))
-
-    # Pilha de telas para o perfil jogador.
-    elif sessao_usuario["tipo"] == "jogador":
-        page.views.append(construir_tela_home(ctx))
-        if page.route == "/minhas-reservas":
-            page.views.append(construir_tela_minhas_reservas(ctx))
-        elif page.route == "/notificacoes":
-            page.views.append(construir_tela_notificacoes(ctx))
-        elif page.route.startswith("/quadra/"):
-            quadra_id = int(page.route.rsplit("/", 1)[1])
-            page.views.append(construir_tela_detalhes(ctx, quadra_id))
-
+    page.views.append(perfil["base"](ctx))
+    if construtor is not None and construtor is not perfil["base"]:
+        page.views.append(construtor(ctx) if item_id is None else construtor(ctx, item_id))
     page.update()
 
 
@@ -166,5 +168,4 @@ def voltar_tela(ctx, e=None):
     if len(page.views) <= 1:
         return
     page.views.pop()
-    rota_anterior = page.views[-1].route
-    ctx.navegar(rota_anterior)
+    ctx.navegar(page.views[-1].route)
