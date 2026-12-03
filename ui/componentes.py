@@ -536,3 +536,71 @@ def avatar(nome, foto_url="", tamanho=48):
         alignment=ft.Alignment(0, 0),
         clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
     )
+
+
+ROTULOS_NOTA = {1: "Ruim", 2: "Regular", 3: "Boa", 4: "Muito boa", 5: "Excelente"}
+
+
+def estrelas_fixas(nota, tamanho=16, cor=LARANJA):
+    """Cinco estrelas só para leitura (cheias até a nota, o resto vazado)."""
+    return ft.Row(
+        [
+            ft.Icon(
+                ft.Icons.STAR if n <= nota else ft.Icons.STAR_BORDER,
+                color=cor if n <= nota else TEXTO_SUAVE, size=tamanho,
+            )
+            for n in range(1, 6)
+        ],
+        spacing=0,
+        tooltip=f"{nota} de 5 estrelas",
+    )
+
+
+def seletor_estrelas(nota=0, ao_mudar=None, tamanho=36, ativo=True):
+    """Cinco estrelas tocáveis. Devolve (controle, estado); estado["nota"] guarda a escolha.
+
+    Com ativo=False as estrelas ficam cinzas e não respondem (ex.: quem ainda não jogou).
+    """
+    estado = {"nota": nota}
+    rotulo = ft.Text(size=TAMANHO_LEGENDA, color=TEXTO_SUAVE, text_align=ft.TextAlign.CENTER)
+    botoes = []
+
+    def pintar():
+        for indice, botao in enumerate(botoes, start=1):
+            cheia = ativo and indice <= estado["nota"]
+            botao.icon = ft.Icons.STAR if cheia else ft.Icons.STAR_BORDER
+            botao.icon_color = LARANJA if cheia else TEXTO_SUAVE
+        rotulo.value = (
+            f"{estado['nota']} de 5 · {ROTULOS_NOTA[estado['nota']]}" if ativo and estado["nota"]
+            else ("Toque nas estrelas para dar sua nota" if ativo else "")
+        )
+        rotulo.visible = bool(rotulo.value)
+
+    def escolher(valor):
+        estado["nota"] = valor
+        pintar()
+        if ao_mudar:
+            ao_mudar(valor)
+        else:
+            controle.update()
+
+    botoes.extend(
+        ft.IconButton(
+            icon=ft.Icons.STAR_BORDER,
+            icon_size=tamanho,
+            tooltip=f"{n} estrela(s) · {ROTULOS_NOTA[n]}" if ativo else None,
+            on_click=(lambda e, n=n: escolher(n)) if ativo else None,
+            disabled=not ativo,
+            width=max(AREA_TOQUE, tamanho + 12),
+            height=max(AREA_TOQUE, tamanho + 12),
+            style=ft.ButtonStyle(padding=0),
+        )
+        for n in range(1, 6)
+    )
+    pintar()
+    controle = ft.Column(
+        [ft.Row(botoes, alignment=ft.MainAxisAlignment.CENTER, spacing=0), rotulo],
+        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        spacing=2,
+    )
+    return controle, estado

@@ -9,6 +9,7 @@ import flet as ft
 
 from telas.agenda import construir_tela_agenda
 from telas.cadastro_quadra import construir_tela_cadastro
+from telas.dashboard import construir_tela_dashboard
 from telas.detalhes import construir_tela_detalhes
 from telas.editar_quadra import construir_tela_editar_quadra
 from telas.gestor import construir_tela_gestor
@@ -27,6 +28,7 @@ PERFIS = {
         "rota_base": "/gestor",
         "fixas": {
             "/cadastrar": construir_tela_cadastro,
+            "/dashboard": construir_tela_dashboard,
             "/home": construir_tela_home,
             "/notificacoes": construir_tela_notificacoes,
         },

@@ -8,12 +8,13 @@ import flet as ft
 from database import (
     POLITICA_CANCELAMENTO_HORAS,
     agora_local,
-    avaliar_reserva as avaliar_reserva_db,
+    avaliar_quadra,
     cancelar_reserva as cancelar_reserva_db,
     codigo_do_racha,
     inicio_horario,
     listar_rachas_jogador,
     listar_reservas_jogador,
+    partidas_para_avaliar,
 )
 from ui.componentes import (
     botao_principal,
@@ -23,6 +24,7 @@ from ui.componentes import (
     link_whatsapp,
     numero_whatsapp,
     rotulo_dia,
+    seletor_estrelas,
     skeleton_cartao,
     tratar_erro,
 )
@@ -55,80 +57,58 @@ def _inicio(reserva):
     return inicio_horario(reserva["data"], reserva["hora"])
 
 
-def abrir_dialogo_avaliacao(ctx, reserva):
-    page = ctx.page
-    sessao_usuario = ctx.sessao_usuario
-    selecao_nota = {"valor": 0}
-    campo_comentario = campo_formulario(
-        "Comentário (opcional)", multiline=True, min_lines=3, max_lines=5
-    )
-    texto_nota = ft.Text("Escolha de 1 a 5 estrelas", color=TEXTO_SUAVE, size=TAMANHO_LEGENDA)
-    erro_avaliacao = ft.Text(color=VERMELHO_SUAVE, size=TAMANHO_LEGENDA)
-    botoes_estrelas = []
+def abrir_dialogo_avaliacao(ctx, quadra_id, nome_quadra, nota=0, comentario="", editando=None):
+    """Diálogo de nota por estrelas (1 a 5) + comentário. Edita a avaliação se já existir.
 
-    def selecionar_nota(valor):
-        selecao_nota["valor"] = valor
-        texto_nota.value = f"{valor} de 5 estrelas"
-        for indice, botao in enumerate(botoes_estrelas, start=1):
-            botao.icon_color = TEXTO if indice <= valor else TEXTO_SUAVE
+    O banco só aceita quem já jogou na quadra (reserva ou racha já terminados).
+    """
+    page = ctx.page
+    # `nota` pode vir só pré-escolhida (o jogador tocou numa estrela) sem existir avaliação ainda.
+    editando = bool(nota) if editando is None else editando
+    erro_avaliacao = ft.Text(color=VERMELHO_SUAVE, size=TAMANHO_LEGENDA)
+    campo_comentario = campo_formulario(
+        "Comentário (opcional)", multiline=True, min_lines=3, max_lines=5, value=comentario or ""
+    )
+
+    def nota_mudou(valor):
+        erro_avaliacao.value = ""
         page.update()
 
-    botoes_estrelas.extend(
-        ft.IconButton(
-            icon=ft.Icons.STAR,
-            icon_color=TEXTO_SUAVE,
-            icon_size=34,
-            tooltip=f"{nota} estrela(s)",
-            on_click=lambda e, nota=nota: selecionar_nota(nota),
-            width=48,
-            height=48,
-        )
-        for nota in range(1, 6)
-    )
+    estrelas, escolha = seletor_estrelas(nota, ao_mudar=nota_mudou, tamanho=36)
 
     async def enviar_avaliacao(e):
-        if selecao_nota["valor"] == 0:
-            erro_avaliacao.value = "Selecione uma nota antes de enviar."
+        if not escolha["nota"]:
+            erro_avaliacao.value = "Toque em uma estrela para dar sua nota."
             page.update()
             return
         botao_enviar.disabled = True
         progresso_avaliacao.visible = True
         page.update()
         try:
-            sucesso = await asyncio.to_thread(
-                avaliar_reserva_db,
-                reserva["id"],
-                sessao_usuario["id"],
-                selecao_nota["valor"],
-                campo_comentario.value or "",
+            await asyncio.to_thread(
+                avaliar_quadra, quadra_id, ctx.sessao_usuario["id"], escolha["nota"], campo_comentario.value or ""
             )
         except Exception as erro:
-            sucesso, falha = False, erro
-        else:
-            falha = None
-        if not sucesso:
             botao_enviar.disabled = False
             progresso_avaliacao.visible = False
-            tratar_erro(
-                ctx, falha or ValueError("Esta reserva não está mais disponível para avaliação."),
-                "Não foi possível salvar sua avaliação. Tente novamente.", erro_avaliacao,
-            )
+            tratar_erro(ctx, erro, "Não foi possível salvar sua avaliação. Tente novamente.", erro_avaliacao)
             return
         ctx.fechar_dialogo()
-        ctx.avisar("Avaliação enviada. Obrigado pelo comentário!")
+        ctx.avisar("Avaliação atualizada." if editando else "Avaliação enviada. Obrigado!")
         ctx.reconstruir_rota()
 
     progresso_avaliacao = ft.ProgressRing(visible=False, width=18, height=18, color=LARANJA, stroke_width=2)
-    botao_enviar = botao_principal("Enviar avaliação", enviar_avaliacao, ft.Icons.SEND, largura=190)
+    botao_enviar = botao_principal(
+        "Salvar avaliação" if editando else "Enviar avaliação", enviar_avaliacao, ft.Icons.SEND, largura=190
+    )
     ctx.abrir_dialogo(
         ft.AlertDialog(
             modal=True,
-            title=ft.Text(f"Avaliar {reserva['quadra']}"),
+            title=ft.Text(f"{'Editar avaliação' if editando else 'Avaliar'} · {nome_quadra}"),
             content=ft.Column(
                 [
-                    ft.Text("Como foi sua experiência?", color=TEXTO_SUAVE),
-                    ft.Row(botoes_estrelas, alignment=ft.MainAxisAlignment.CENTER, spacing=ESPACAMENTO_1),
-                    texto_nota,
+                    ft.Text("Como foi jogar nessa quadra?", color=TEXTO_SUAVE),
+                    estrelas,
                     campo_comentario,
                     erro_avaliacao,
                     progresso_avaliacao,
@@ -136,6 +116,7 @@ def abrir_dialogo_avaliacao(ctx, reserva):
                 tight=True,
                 width=min(420, max(260, (page.width or 412) - 48)),
                 spacing=ESPACAMENTO_2,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             actions=[
                 ft.OutlinedButton("Cancelar", height=48, on_click=lambda e: ctx.fechar_dialogo()),
@@ -144,7 +125,8 @@ def abrir_dialogo_avaliacao(ctx, reserva):
         )
     )
 
-def construir_tela_minhas_reservas(ctx, reservas=None, rachas=None):
+
+def construir_tela_minhas_reservas(ctx, reservas=None, rachas=None, para_avaliar=None):
     """Sem `reservas`, mostra o carregamento e busca a lista atual no banco.
 
     A lista não fica em cache: assim, novas reservas e respostas do gestor sempre aparecem.
@@ -157,6 +139,13 @@ def construir_tela_minhas_reservas(ctx, reservas=None, rachas=None):
     carregando = reservas is None
     reservas = reservas or []
     rachas = rachas or []
+    # Quadras que já têm o botão "Avaliar" num cartão de reserva própria.
+    quadras_com_botao = {
+        reserva["quadra_id"] for reserva in reservas
+        if reserva["status"] == "aceita" and reserva.get("concluida") and reserva.get("avaliacao_id") is None
+    }
+    # Quadras em que o jogador só jogou pelo racha de outra pessoa e ainda não avaliou.
+    rachas_para_avaliar = [p for p in (para_avaliar or []) if p["quadra_id"] not in quadras_com_botao]
 
     proximas = []
     historico = []
@@ -358,7 +347,7 @@ def construir_tela_minhas_reservas(ctx, reservas=None, rachas=None):
                     "Avaliar",
                     icon=ft.Icons.STAR,
                     height=AREA_TOQUE,
-                    on_click=lambda e, item=reserva: abrir_dialogo_avaliacao(ctx, item),
+                    on_click=lambda e, item=reserva: abrir_dialogo_avaliacao(ctx, item["quadra_id"], item["quadra"]),
                 )
             )
 
@@ -397,6 +386,13 @@ def construir_tela_minhas_reservas(ctx, reservas=None, rachas=None):
                 size=TAMANHO_TEXTO,
             ),
         ]
+        if reserva.get("cupom_codigo"):
+            itens.append(
+                ft.Text(
+                    f"Cupom {reserva['cupom_codigo']}: economia de {formatar_preco(reserva['desconto'])}",
+                    color=VERDE, size=TAMANHO_LEGENDA, weight="bold",
+                )
+            )
         confirmados = reserva.get("racha_confirmados") or 0
         if confirmados:
             pessoas = confirmados + 1
@@ -484,6 +480,39 @@ def construir_tela_minhas_reservas(ctx, reservas=None, rachas=None):
         "Seu histórico está vazio",
         "Suas partidas passadas e reservas encerradas aparecerão aqui.",
     )
+    if rachas_para_avaliar and not carregando:
+        aba_historico.controls[:0] = [
+            ft.Text("Quadras para avaliar", color=TEXTO, weight="bold"),
+            *[
+                ft.Container(
+                    content=ft.Row(
+                        [
+                            ft.Icon(ft.Icons.RATE_REVIEW, color=LARANJA),
+                            ft.Column(
+                                [
+                                    ft.Text(partida["quadra"], color=TEXTO, weight="bold"),
+                                    ft.Text(f"{rotulo_dia(partida['data'])} · {partida['hora']}",
+                                            color=TEXTO_SUAVE, size=TAMANHO_LEGENDA),
+                                ],
+                                spacing=0,
+                                expand=True,
+                            ),
+                            ft.OutlinedButton(
+                                "Avaliar", icon=ft.Icons.STAR, height=AREA_TOQUE,
+                                on_click=lambda e, item=partida: abrir_dialogo_avaliacao(ctx, item["quadra_id"], item["quadra"]),
+                            ),
+                        ],
+                        spacing=ESPACAMENTO_2,
+                    ),
+                    padding=ESPACAMENTO_2,
+                    bgcolor=SUPERFICIE,
+                    border=ft.Border.all(1, LARANJA),
+                    border_radius=RAIO_CARTAO,
+                )
+                for partida in rachas_para_avaliar
+            ],
+            ft.Text("Suas reservas", color=TEXTO, weight="bold"),
+        ]
     # Sem TabBarView (exige altura fixa): a aba troca o conteúdo e a página inteira rola.
     abas = [aba_proximas, aba_historico]
     corpo_aba = ft.Container(content=abas[0])
@@ -575,11 +604,12 @@ def construir_tela_minhas_reservas(ctx, reservas=None, rachas=None):
             try:
                 lista = await asyncio.to_thread(listar_reservas_jogador, sessao_usuario["id"])
                 lista_rachas = await asyncio.to_thread(listar_rachas_jogador, sessao_usuario["id"])
+                avaliar = await asyncio.to_thread(partidas_para_avaliar, sessao_usuario["id"])
             except Exception:
                 ctx.avisar("Não foi possível carregar suas reservas. Tente novamente.")
-                lista, lista_rachas = [], []
+                lista, lista_rachas, avaliar = [], [], []
             if tela_ainda_ativa() and page.views:
-                page.views[-1] = construir_tela_minhas_reservas(ctx, lista, lista_rachas)
+                page.views[-1] = construir_tela_minhas_reservas(ctx, lista, lista_rachas, avaliar)
                 page.update()
 
         page.run_task(carregar_reservas)

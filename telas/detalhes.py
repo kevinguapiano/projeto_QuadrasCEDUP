@@ -8,11 +8,18 @@ import flet as ft
 from database import (
     POLITICA_CANCELAMENTO_HORAS,
     alternar_favorito,
+    cupom_para_horario,
+    cupons_ativos_quadra,
     listar_avaliacoes,
+    minha_avaliacao,
     listar_favoritos_ids,
     obter_quadra,
+    partidas_para_avaliar,
+    previa_preco,
+    resumo_avaliacoes,
     solicitar_reserva,
 )
+from telas.minhas_reservas import abrir_dialogo_avaliacao
 from ui.componentes import (
     cartao,
     estado_vazio,
@@ -20,6 +27,7 @@ from ui.componentes import (
     exibir_data_hora,
     formatar_preco,
     rotulo_dia,
+    seletor_estrelas,
     selo_confirmacao,
     tratar_erro,
 )
@@ -44,6 +52,7 @@ from ui.tema import (
     TEXTO_ESCURO,
     TEXTO_SUAVE,
     VERDE,
+    VERMELHO_SUAVE,
 )
 
 
@@ -76,6 +85,10 @@ def construir_tela_detalhes(ctx, quadra_id):
         )
 
     avaliacoes = listar_avaliacoes(quadra_id)
+    resumo_notas = resumo_avaliacoes(quadra_id)
+    cupons = cupons_ativos_quadra(quadra_id)
+    para_avaliar = partidas_para_avaliar(sessao_usuario["id"], quadra_id) if eh_jogador else []
+    minha_nota = minha_avaliacao(quadra_id, sessao_usuario["id"]) if eh_jogador else None
     nota_texto = quadra["nota"]
     fotos = [
         foto["url"] if isinstance(foto, dict) else foto
@@ -238,10 +251,17 @@ def construir_tela_detalhes(ctx, quadra_id):
 
     valor_total = quadra["preco_hora"] * quadra["duracao_slot"] / 60
 
+    def texto_preco(data, hora):
+        cupom = cupom_para_horario(cupons, data, hora)
+        if cupom is None:
+            return formatar_preco(valor_total)
+        com_desconto = valor_total * (100 - cupom["percentual"]) / 100
+        return f"{formatar_preco(com_desconto)} (-{cupom['percentual']}%)"
+
     def atualizar_resumo_selecao(atualizar=True):
         if selecao["dia"] and selecao["hora"]:
             resumo_selecao.value = (
-                f"{rotulo_dia(selecao['dia'])} · {selecao['hora']} · {formatar_preco(valor_total)}"
+                f"{rotulo_dia(selecao['dia'])} · {selecao['hora']} · {texto_preco(selecao['dia'], selecao['hora'])}"
             )
             botao_reservar.disabled = not eh_jogador
         else:
@@ -306,6 +326,7 @@ def construir_tela_detalhes(ctx, quadra_id):
             botoes = []
             for slot in slots_grupo:
                 selecionado = selecao["hora"] == slot["hora"]
+                cupom_slot = cupom_para_horario(cupons, dia_selecionado["data"], slot["hora"]) if slot["livre"] else None
                 if selecionado:
                     cor_fundo, cor_texto, cor_borda = LARANJA, TEXTO_ESCURO, LARANJA
                 elif slot["livre"]:
@@ -314,14 +335,24 @@ def construir_tela_detalhes(ctx, quadra_id):
                     cor_fundo, cor_texto, cor_borda = INDISPONIVEL, TEXTO_SUAVE, INDISPONIVEL_BORDA
                 botoes.append(
                     ft.Container(
-                        content=ft.Text(slot["hora"], color=cor_texto, weight="bold", size=TAMANHO_LEGENDA),
+                        content=ft.Column(
+                            [
+                                ft.Text(slot["hora"], color=cor_texto, weight="bold", size=TAMANHO_LEGENDA),
+                                ft.Text(f"-{cupom_slot['percentual']}%", color=cor_texto, size=10, weight="bold"),
+                            ],
+                            spacing=0,
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                            alignment=ft.MainAxisAlignment.CENTER,
+                        ) if cupom_slot else ft.Text(slot["hora"], color=cor_texto, weight="bold", size=TAMANHO_LEGENDA),
                         width=84,
                         height=48,
                         alignment=ft.Alignment(0, 0),
                         bgcolor=cor_fundo,
                         border=ft.Border.all(1, cor_borda),
                         border_radius=RAIO_CONTROLE,
-                        tooltip=f"{slot['hora']} · {'Livre' if slot['livre'] else 'Indisponível'}",
+                        tooltip=f"{slot['hora']} · {'Livre' if slot['livre'] else 'Indisponível'}"
+                        + (f" · {cupom_slot['percentual']}% de desconto com o cupom {cupom_slot['codigo']}"
+                           if cupom_slot else ""),
                         on_click=lambda e, hora=slot["hora"], livre=slot["livre"]:
                         selecionar_horario(hora) if livre and eh_jogador else None,
                     )
@@ -356,22 +387,52 @@ def construir_tela_detalhes(ctx, quadra_id):
             ctx.avisar("Este horário não está mais disponível.")
             return
 
-        total = valor_total
+        cupom_sugerido = cupom_para_horario(cupons, selecao["dia"], selecao["hora"])
+        precos = {"total": valor_total, "codigo": None}
+        campo_cupom = ft.TextField(
+            label="Cupom de desconto", value=cupom_sugerido["codigo"] if cupom_sugerido else "",
+            prefix_icon=ft.Icons.LOCAL_OFFER, width=220, dense=True,
+            capitalization=ft.TextCapitalization.CHARACTERS,
+        )
+        texto_cupom = ft.Text(size=TAMANHO_LEGENDA)
+        texto_total = ft.Text(color=TEXTO, size=TAMANHO_TEXTO, weight="bold")
+
+        def aplicar_cupom(e=None, atualizar=True):
+            codigo = (campo_cupom.value or "").strip()
+            precos.update(total=valor_total, codigo=None)
+            texto_cupom.value = ""
+            if codigo:
+                try:
+                    previa = previa_preco(quadra_id, selecao["dia"], selecao["hora"], codigo)
+                except ValueError as erro_cupom:
+                    texto_cupom.value, texto_cupom.color = str(erro_cupom), VERMELHO_SUAVE
+                else:
+                    precos.update(total=previa["total"], codigo=previa["codigo"])
+                    texto_cupom.value = f"Cupom aplicado: -{previa['percentual']}% ({formatar_preco(previa['desconto'])})"
+                    texto_cupom.color = VERDE
+            texto_total.value = (
+                f"Total: {formatar_preco(precos['total'])}"
+                + (f"  (de {formatar_preco(valor_total)})" if precos["codigo"] else "")
+            )
+            quantidade = int(quantidade_jogadores.value or "10")
+            valor_por_pessoa.value = f"{formatar_preco(precos['total'] / quantidade)} por pessoa"
+            if atualizar:
+                page.update()
+
+        campo_cupom.on_submit = aplicar_cupom
+        campo_cupom.on_blur = aplicar_cupom
         quantidade_jogadores = ft.Dropdown(
             label="Quantos jogadores?",
             value="10",
             width=280,
             options=[ft.DropdownOption(key=str(n), text=str(n)) for n in range(2, 23)],
         )
-        valor_por_pessoa = ft.Text(
-            f"{formatar_preco(total / 10)} por pessoa",
-            color=LARANJA,
-            weight="bold",
-        )
+        valor_por_pessoa = ft.Text(color=LARANJA, weight="bold")
+        aplicar_cupom(atualizar=False)
 
         def atualizar_racha(e):
             quantidade = int(e.control.value or "10")
-            valor_por_pessoa.value = f"{formatar_preco(total / quantidade)} por pessoa"
+            valor_por_pessoa.value = f"{formatar_preco(precos['total'] / quantidade)} por pessoa"
             page.update()
 
         quantidade_jogadores.on_select = atualizar_racha
@@ -420,6 +481,7 @@ def construir_tela_detalhes(ctx, quadra_id):
                     selecao["dia"],
                     selecao["hora"],
                     int(quantidade_jogadores.value or "10"),
+                    precos["codigo"],
                 )
             except Exception as erro:
                 ctx.fechar_dialogo()
@@ -449,14 +511,20 @@ def construir_tela_detalhes(ctx, quadra_id):
                     [
                         ft.Text(
                             f"{quadra['nome']}\n{rotulo_dia(selecao['dia']).split()[0]}, {exibir_data(selecao['dia'])} · {selecao['hora']}\n"
-                            f"Duração: {quadra['duracao_slot']} minutos\nTotal: {formatar_preco(total)}",
+                            f"Duração: {quadra['duracao_slot']} minutos",
                             color=TEXTO,
                             size=TAMANHO_TEXTO,
                         ),
+                        ft.Row(
+                            [campo_cupom, ft.TextButton("Aplicar", on_click=aplicar_cupom)],
+                            wrap=True, spacing=ESPACAMENTO_1,
+                        ),
+                        texto_cupom,
+                        texto_total,
                         quantidade_jogadores,
                         valor_por_pessoa,
                         ft.Text(
-                            "A divisão é informativa; o pagamento é combinado com o local.",
+                            "Depois de reservar, use \"Rachar valor\" para chamar a galera e pagar cada um a sua parte.",
                             color=TEXTO_SUAVE,
                             size=TAMANHO_LEGENDA,
                         ),
@@ -536,14 +604,24 @@ def construir_tela_detalhes(ctx, quadra_id):
         spacing=ESPACAMENTO_2,
     )
 
-    comentarios = [
-        cartao(
+    def cartao_comentario(item):
+        return cartao(
             ft.Column(
                 [
                     ft.Row(
                         [
                             ft.Text(item["jogador"], color=TEXTO, weight="bold", expand=True),
-                            ft.Text(f"★ {item['nota']}/5", color=TEXTO_SUAVE, weight="bold"),
+                            ft.Row(
+                                [
+                                    ft.Icon(
+                                        ft.Icons.STAR if n <= item["nota"] else ft.Icons.STAR_BORDER,
+                                        color=LARANJA if n <= item["nota"] else TEXTO_SUAVE, size=16,
+                                    )
+                                    for n in range(1, 6)
+                                ],
+                                spacing=0,
+                                tooltip=f"{item['nota']} de 5",
+                            ),
                         ],
                     ),
                     ft.Text(item["comentario"] or "Sem comentário.", color=TEXTO_SUAVE, size=TAMANHO_TEXTO),
@@ -553,28 +631,158 @@ def construir_tela_detalhes(ctx, quadra_id):
             ),
             padding=ESPACAMENTO_2,
         )
-        for item in avaliacoes[:5]
-    ]
+
+    def barra_nota(nota, quantidade, maior):
+        # Barra proporcional (uma série só, laranja); a quantidade fica escrita ao lado.
+        partes = []
+        if quantidade:
+            partes.append(ft.Container(height=8, bgcolor=LARANJA, expand=quantidade))
+        if maior - quantidade:
+            partes.append(ft.Container(height=8, expand=maior - quantidade))
+        return ft.Row(
+            [
+                ft.Text(f"{nota}★", color=TEXTO_SUAVE, size=TAMANHO_LEGENDA, width=28),
+                ft.Container(
+                    ft.Row(partes, spacing=0), bgcolor=SUPERFICIE_ELEVADA, border_radius=4,
+                    clip_behavior=ft.ClipBehavior.ANTI_ALIAS, expand=True,
+                ),
+                ft.Text(str(quantidade), color=TEXTO_SUAVE, size=TAMANHO_LEGENDA, width=24,
+                        text_align=ft.TextAlign.RIGHT),
+            ],
+            spacing=ESPACAMENTO_1,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            tooltip=f"{quantidade} avaliação(ões) de {nota} estrela(s)",
+        )
+
+    maior_nota = max(resumo_notas["por_nota"].values()) or 1
+    resumo_cartao = cartao(
+        ft.ResponsiveRow(
+            [
+                ft.Column(
+                    [
+                        ft.Text(resumo_notas["nota"], color=TEXTO, size=40, weight="bold"),
+                        ft.Row(
+                            [
+                                ft.Icon(
+                                    ft.Icons.STAR if n <= round(resumo_notas["media"]) else ft.Icons.STAR_BORDER,
+                                    color=LARANJA, size=18,
+                                )
+                                for n in range(1, 6)
+                            ],
+                            spacing=0,
+                        ),
+                        ft.Text(f"{resumo_notas['total']} avaliações", color=TEXTO_SUAVE, size=TAMANHO_LEGENDA),
+                    ],
+                    col={"xs": 12, "sm": 4},
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=ESPACAMENTO_1,
+                ),
+                ft.Column(
+                    [barra_nota(nota, qtd, maior_nota) for nota, qtd in resumo_notas["por_nota"].items()],
+                    col={"xs": 12, "sm": 8},
+                    spacing=6,
+                ),
+            ],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        padding=ESPACAMENTO_2,
+    )
+
+    chamada_avaliar = None
+    if eh_jogador:
+        minha = minha_nota
+        if minha["jogou"]:
+            # Tocar numa estrela já abre o diálogo com essa nota escolhida.
+            estrelas_minhas, _ = seletor_estrelas(
+                minha["nota"],
+                ao_mudar=lambda valor: abrir_dialogo_avaliacao(
+                    ctx, quadra_id, quadra["nome"], valor, minha["comentario"], editando=bool(minha["nota"])
+                ),
+                tamanho=34,
+            )
+            if minha["nota"]:
+                titulo_minha = "Sua avaliação"
+                texto_minha = (f"Você deu {minha['nota']} estrela(s). Toque nas estrelas para mudar a nota."
+                               + ("" if minha["comentario"] else " Que tal deixar um comentário?"))
+            else:
+                partida = para_avaliar[0] if para_avaliar else None
+                titulo_minha = "Como foi o seu jogo aqui?"
+                texto_minha = (
+                    (f"Você jogou em {exibir_data(partida['data'])} às {partida['hora']}. " if partida else "")
+                    + "Sua nota ajuda outros jogadores a escolher."
+                )
+            chamada_avaliar = ft.Container(
+                content=ft.Column(
+                    [
+                        ft.Row(
+                            [ft.Icon(ft.Icons.RATE_REVIEW, color=LARANJA),
+                             ft.Text(titulo_minha, color=TEXTO, weight="bold", expand=True)],
+                            spacing=ESPACAMENTO_1,
+                        ),
+                        ft.Text(texto_minha, color=TEXTO_SUAVE, size=TAMANHO_LEGENDA),
+                        estrelas_minhas,
+                        ft.TextButton(
+                            "Editar comentário" if minha["comentario"] else "Escrever comentário",
+                            icon=ft.Icons.EDIT_OUTLINED,
+                            visible=bool(minha["nota"]),
+                            on_click=lambda e: abrir_dialogo_avaliacao(
+                                ctx, quadra_id, quadra["nome"], minha["nota"], minha["comentario"]
+                            ),
+                        ),
+                    ],
+                    spacing=ESPACAMENTO_1,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                ),
+                padding=ESPACAMENTO_2,
+                bgcolor=SUPERFICIE_ELEVADA,
+                border=ft.Border.all(1, LARANJA),
+                border_radius=RAIO_CARTAO,
+            )
+        else:
+            estrelas_bloqueadas, _ = seletor_estrelas(0, tamanho=28, ativo=False)
+            chamada_avaliar = cartao(
+                ft.Column(
+                    [
+                        ft.Row(
+                            [ft.Icon(ft.Icons.LOCK_OUTLINE, color=TEXTO_SUAVE),
+                             ft.Text("Avaliação liberada depois do jogo", color=TEXTO, weight="bold", expand=True)],
+                            spacing=ESPACAMENTO_1,
+                        ),
+                        ft.Text(
+                            "Só quem já jogou aqui pode dar estrelas: faça uma reserva ou entre num racha "
+                            "e avalie depois da partida.",
+                            color=TEXTO_SUAVE, size=TAMANHO_LEGENDA,
+                        ),
+                        estrelas_bloqueadas,
+                    ],
+                    spacing=ESPACAMENTO_1,
+                ),
+                padding=ESPACAMENTO_2,
+            )
+
+    lista_comentarios = ft.Column(
+        [cartao_comentario(item) for item in avaliacoes[:5]], spacing=ESPACAMENTO_2
+    )
+
+    def ver_todas(e):
+        lista_comentarios.controls = [cartao_comentario(item) for item in avaliacoes]
+        botao_ver_todas.visible = False
+        page.update()
+
+    botao_ver_todas = ft.TextButton(
+        f"Ver todas as {len(avaliacoes)} avaliações", icon=ft.Icons.EXPAND_MORE,
+        on_click=ver_todas, visible=len(avaliacoes) > 5,
+    )
     aba_avaliacoes = ft.Column(
         [
-            cartao(
-                ft.Row(
-                    [
-                        ft.Icon(ft.Icons.STAR, color=TEXTO_SUAVE, size=28),
-                        ft.Text(nota_texto, color=TEXTO, size=TAMANHO_TITULO_TELA, weight="bold"),
-                        ft.Text(f"({len(avaliacoes)} avaliações)", color=TEXTO_SUAVE, size=TAMANHO_TEXTO),
-                    ],
-                    wrap=True,
-                    spacing=ESPACAMENTO_1,
-                )
+            resumo_cartao,
+            *([chamada_avaliar] if chamada_avaliar else []),
+            lista_comentarios if avaliacoes else estado_vazio(
+                ft.Icons.STAR_BORDER,
+                "Ainda não há avaliações",
+                "Quem jogar aqui pode dar uma nota de 1 a 5 e deixar um comentário.",
             ),
-            *(comentarios or [
-                estado_vazio(
-                    ft.Icons.STAR_BORDER,
-                    "Ainda não há avaliações",
-                    "As avaliações aparecerão aqui depois de partidas concluídas.",
-                )
-            ]),
+            botao_ver_todas,
         ],
         spacing=ESPACAMENTO_2,
     )
@@ -651,6 +859,27 @@ def construir_tela_detalhes(ctx, quadra_id):
                         carrossel_fotos,
                         pontos_paginacao,
                         ft.Row([resumo_topo, selo_confirmacao_topo], wrap=True, run_spacing=ESPACAMENTO_1),
+                        *[
+                            ft.Container(
+                                content=ft.Row(
+                                    [
+                                        ft.Icon(ft.Icons.LOCAL_OFFER, color=TEXTO_ESCURO),
+                                        ft.Text(
+                                            f"{cupom['percentual']}% de desconto das {cupom['hora_inicio']} às "
+                                            f"{'24:00' if cupom['hora_fim'] == '00:00' else cupom['hora_fim']} "
+                                            f"até {exibir_data(cupom['valido_ate'])} · cupom {cupom['codigo']}",
+                                            color=TEXTO_ESCURO, weight="bold", size=TAMANHO_LEGENDA, expand=True,
+                                        ),
+                                    ],
+                                    spacing=ESPACAMENTO_1,
+                                ),
+                                bgcolor=LARANJA,
+                                border_radius=RAIO_CONTROLE,
+                                padding=ESPACAMENTO_2,
+                                tooltip="O desconto entra sozinho quando você escolhe um horário dessa faixa.",
+                            )
+                            for cupom in cupons
+                        ],
                         tabs,
                     ],
                     spacing=ESPACAMENTO_2,

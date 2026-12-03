@@ -51,6 +51,9 @@ class Contexto:
     botao_notificacao: ft.IconButton | None = None
     geracao_carregamento: int = 0
     modo_agenda: str = "lista"
+    semana_agenda: int = 0  # 0 = próximos 7 dias, 1 = os 7 seguintes
+    quadra_dashboard: int | None = None  # filtro do dashboard (None = todas)
+    periodo_dashboard: int = 30  # dias para trás considerados no dashboard
     _dialogos: list = field(default_factory=list)
     # Até quando um diálogo ainda está animando o fechamento (time.monotonic()).
     fechando_dialogo_ate: float = 0.0

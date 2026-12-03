@@ -14,7 +14,7 @@ def test_avalia_apenas_reserva_aceita_concluida_e_do_jogador_e_recalcula_media(b
     )
     assert not database.avaliar_reserva(primeira, outro_jogador["id"], 1, "Não é minha reserva")
     assert database.avaliar_reserva(primeira, banco["jogador_id"], 5, "Ótimo")
-    assert not database.avaliar_reserva(primeira, banco["jogador_id"], 4, "Duplicada")
+    assert database.avaliar_reserva(primeira, banco["jogador_id"], 4, "Mudei de ideia")  # edita
 
     segunda = banco["solicitar"]("10:00")[0]
     assert database.responder_reserva(segunda, banco["gestor_id"], True)
@@ -22,7 +22,8 @@ def test_avalia_apenas_reserva_aceita_concluida_e_do_jogador_e_recalcula_media(b
     banco["relogio"]["agora"] = banco["relogio"]["agora"].replace(hour=11)
     assert database.avaliar_reserva(segunda, banco["jogador_id"], 3, "Boa")
 
+    # Uma avaliação por jogador em cada quadra: a última nota vale.
     quadra = database.obter_quadra(banco["quadra_id"])
-    assert quadra["total_avaliacoes"] == 2
-    assert quadra["nota"] == "4,0"
-    assert quadra["estrelas"] == 4
+    assert quadra["total_avaliacoes"] == 1
+    assert quadra["nota"] == "3,0"
+    assert quadra["estrelas"] == 3

@@ -117,7 +117,14 @@ def construir_tela_gestor(ctx):
 
     botoes_gestao = ft.Row(
         [
-            botao_principal("Cadastrar quadra", lambda e: navegar("/cadastrar"), ft.Icons.ADD_BUSINESS),
+            botao_principal("Dashboard e cupons", lambda e: navegar("/dashboard"), ft.Icons.INSIGHTS),
+            ft.OutlinedButton(
+                "Cadastrar quadra",
+                icon=ft.Icons.ADD_BUSINESS,
+                width=210,
+                height=48,
+                on_click=lambda e: navegar("/cadastrar"),
+            ),
             ft.OutlinedButton(
                 "Explorar quadras",
                 icon=ft.Icons.LIST_ALT,
