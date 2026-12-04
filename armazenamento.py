@@ -46,7 +46,3 @@ def salvar_imagem(conteudo):
     nome = f"{secrets.token_hex(12)}.{formato}"
     (PASTA_UPLOADS / nome).write_bytes(conteudo)
     return PREFIXO_PUBLICO + nome
-
-
-def eh_upload(caminho):
-    return (caminho or "").startswith(PREFIXO_PUBLICO)

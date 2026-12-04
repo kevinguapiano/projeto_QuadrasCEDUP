@@ -604,3 +604,29 @@ def seletor_estrelas(nota=0, ao_mudar=None, tamanho=36, ativo=True):
         spacing=2,
     )
     return controle, estado
+
+
+def abas(itens):
+    """Abas [(rótulo, ícone, conteúdo)] sem TabBarView, que exige altura fixa: a página inteira rola."""
+    corpo = ft.Container(content=itens[0][2])
+
+    def trocar_aba(e):
+        corpo.content = itens[e.control.selected_index][2]
+        corpo.update()
+
+    return ft.Tabs(
+        content=ft.Column(
+            [
+                ft.TabBar(
+                    tabs=[ft.Tab(label=rotulo, icon=icone) for rotulo, icone, _ in itens],
+                    indicator_color=LARANJA, label_color=LARANJA,
+                    unselected_label_color=TEXTO_SUAVE, divider_color=BORDA,
+                ),
+                corpo,
+            ],
+            spacing=ESPACAMENTO_1,
+        ),
+        length=len(itens),
+        selected_index=0,
+        on_change=trocar_aba,
+    )

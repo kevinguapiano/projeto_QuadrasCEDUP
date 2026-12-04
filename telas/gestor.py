@@ -1,4 +1,4 @@
-"""Painel do gestor: indicadores, próximos jogos, quadras e solicitações pendentes."""
+"""Painel do gestor: próximos jogos, quadras e solicitações pendentes (números ficam no dashboard)."""
 
 import flet as ft
 
@@ -7,7 +7,6 @@ from database import (
     listar_quadras_gestor,
     listar_reservas_pendentes,
     responder_reserva,
-    resumo_gestor,
 )
 from ui.componentes import (
     botao_principal,
@@ -24,12 +23,10 @@ from ui.tema import (
     ESPACAMENTO_2,
     ESPACAMENTO_3,
     FUNDO,
-    LARANJA,
     RAIO_CONTROLE,
     SUPERFICIE_ELEVADA,
     TAMANHO_LEGENDA,
     TAMANHO_TITULO_CARTAO,
-    TAMANHO_TITULO_TELA,
     TEXTO,
     TEXTO_ESCURO,
     TEXTO_SUAVE,
@@ -91,7 +88,6 @@ def abrir_dialogo_reserva(ctx, reserva):
 def construir_tela_gestor(ctx):
     sessao_usuario = ctx.sessao_usuario
     navegar = ctx.navegar
-    indicadores = resumo_gestor(sessao_usuario["id"])
     jogos_proximos = listar_proximos_jogos(sessao_usuario["id"])
     nome = sessao_usuario.get("nome_exibicao") or sessao_usuario.get("usuario")
 
@@ -137,62 +133,6 @@ def construir_tela_gestor(ctx):
         run_spacing=ESPACAMENTO_2,
         wrap=True,
         alignment=ft.MainAxisAlignment.CENTER,
-    )
-
-    def cartao_indicador(titulo, valor, legenda, icone, cor):
-        # 1 por linha no celular, 2 no tablet, 4 no computador.
-        return ft.Container(
-            col={"xs": 12, "sm": 6, "lg": 3},
-            content=cartao(
-                ft.Column(
-                    [
-                        ft.Row(
-                            [ft.Icon(icone, color=cor), ft.Text(titulo, color=TEXTO_SUAVE, size=TAMANHO_LEGENDA, expand=True)],
-                            spacing=ESPACAMENTO_1,
-                        ),
-                        ft.Text(valor, color=TEXTO, size=TAMANHO_TITULO_TELA, weight="bold"),
-                        ft.Text(legenda, color=TEXTO_SUAVE, size=TAMANHO_LEGENDA),
-                    ],
-                    spacing=ESPACAMENTO_1,
-                ),
-                padding=ESPACAMENTO_2,
-            ),
-        )
-
-    taxa_ocupacao = f"{indicadores['taxa_ocupacao']:.1f}%".replace(".", ",")
-    faturamento_mes = formatar_preco(indicadores["faturamento_estimado"])
-    card_resumo = cartao(
-        ft.Column(
-            [
-                ft.Text("Resumo do mês", size=TAMANHO_TITULO_CARTAO, weight="bold", color=TEXTO),
-                ft.ResponsiveRow(
-                    [
-                        cartao_indicador(
-                            "Reservas do mês", str(indicadores["reservas_mes"]),
-                            "todos os status", ft.Icons.EVENT_AVAILABLE, TEXTO_SUAVE,
-                        ),
-                        cartao_indicador(
-                            "Faturamento estimado", faturamento_mes,
-                            "reservas aceitas neste mês", ft.Icons.PAYMENTS, LARANJA,
-                        ),
-                        cartao_indicador(
-                            "Taxa de ocupação", taxa_ocupacao,
-                            f"últimos 30 dias · {indicadores['slots_reservados']}/{indicadores['slots_totais']} horários",
-                            ft.Icons.CALENDAR_MONTH, TEXTO_SUAVE,
-                        ),
-                        cartao_indicador(
-                            "Horário mais procurado", indicadores["horario_mais_procurado"],
-                            "neste mês · pedidos pendentes e confirmados",
-                            ft.Icons.SCHEDULE, TEXTO_SUAVE,
-                        ),
-                    ],
-                    spacing=ESPACAMENTO_2,
-                    run_spacing=ESPACAMENTO_2,
-                ),
-            ],
-            spacing=ESPACAMENTO_2,
-        ),
-        padding=ESPACAMENTO_2,
     )
 
     lista_jogos = ft.Column(spacing=ESPACAMENTO_2)
@@ -408,7 +348,7 @@ def construir_tela_gestor(ctx):
             ),
             ft.Container(
                 content=ft.Column(
-                    [header_gestor, botoes_gestao, card_resumo, card_proximos, card_minhas_quadras, card_horarios],
+                    [header_gestor, botoes_gestao, card_proximos, card_minhas_quadras, card_horarios],
                     spacing=ESPACAMENTO_2,
                 ),
                 max_width=960,

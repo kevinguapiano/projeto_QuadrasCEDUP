@@ -21,11 +21,13 @@ from database import (
 )
 from telas.minhas_reservas import abrir_dialogo_avaliacao
 from ui.componentes import (
+    abas,
     cartao,
     estado_vazio,
     exibir_data,
     exibir_data_hora,
     formatar_preco,
+    estrelas_fixas,
     rotulo_dia,
     seletor_estrelas,
     selo_confirmacao,
@@ -611,17 +613,7 @@ def construir_tela_detalhes(ctx, quadra_id):
                     ft.Row(
                         [
                             ft.Text(item["jogador"], color=TEXTO, weight="bold", expand=True),
-                            ft.Row(
-                                [
-                                    ft.Icon(
-                                        ft.Icons.STAR if n <= item["nota"] else ft.Icons.STAR_BORDER,
-                                        color=LARANJA if n <= item["nota"] else TEXTO_SUAVE, size=16,
-                                    )
-                                    for n in range(1, 6)
-                                ],
-                                spacing=0,
-                                tooltip=f"{item['nota']} de 5",
-                            ),
+                            estrelas_fixas(item["nota"]),
                         ],
                     ),
                     ft.Text(item["comentario"] or "Sem comentário.", color=TEXTO_SUAVE, size=TAMANHO_TEXTO),
@@ -661,16 +653,7 @@ def construir_tela_detalhes(ctx, quadra_id):
                 ft.Column(
                     [
                         ft.Text(resumo_notas["nota"], color=TEXTO, size=40, weight="bold"),
-                        ft.Row(
-                            [
-                                ft.Icon(
-                                    ft.Icons.STAR if n <= round(resumo_notas["media"]) else ft.Icons.STAR_BORDER,
-                                    color=LARANJA, size=18,
-                                )
-                                for n in range(1, 6)
-                            ],
-                            spacing=0,
-                        ),
+                        estrelas_fixas(round(resumo_notas["media"]), tamanho=18),
                         ft.Text(f"{resumo_notas['total']} avaliações", color=TEXTO_SUAVE, size=TAMANHO_LEGENDA),
                     ],
                     col={"xs": 12, "sm": 4},
@@ -787,36 +770,11 @@ def construir_tela_detalhes(ctx, quadra_id):
         spacing=ESPACAMENTO_2,
     )
 
-    # Sem TabBarView: ele exige altura fixa, o que no celular sobrava ~130 px para os horários.
-    abas = [aba_horarios, aba_sobre, aba_avaliacoes]
-    corpo_aba = ft.Container(content=abas[0])
-
-    def trocar_aba(e):
-        corpo_aba.content = abas[e.control.selected_index]
-        corpo_aba.update()
-
-    tabs = ft.Tabs(
-        content=ft.Column(
-            [
-                ft.TabBar(
-                    tabs=[
-                        ft.Tab(label="Horários", icon=ft.Icons.CALENDAR_MONTH),
-                        ft.Tab(label="Sobre", icon=ft.Icons.INFO_OUTLINE),
-                        ft.Tab(label="Avaliações", icon=ft.Icons.STAR),
-                    ],
-                    indicator_color=LARANJA,
-                    label_color=LARANJA,
-                    unselected_label_color=TEXTO_SUAVE,
-                    divider_color=BORDA,
-                ),
-                corpo_aba,
-            ],
-            spacing=ESPACAMENTO_1,
-        ),
-        length=3,
-        selected_index=0,
-        on_change=trocar_aba,
-    )
+    tabs = abas([
+        ("Horários", ft.Icons.CALENDAR_MONTH, aba_horarios),
+        ("Sobre", ft.Icons.INFO_OUTLINE, aba_sobre),
+        ("Avaliações", ft.Icons.STAR, aba_avaliacoes),
+    ])
 
     rodape = None
     if sessao_usuario["tipo"] == "jogador":

@@ -50,10 +50,14 @@ def test_ocupacao_considera_dias_anteriores(banco):
     _avancar(banco, days=2)
     database.renovar_grade_horarios(forcar=True)
 
-    resumo = database.resumo_gestor(banco["gestor_id"])
-    # Grade 08:00–23:00 = 15 horários por dia; três dias (anteontem, ontem e hoje).
-    assert resumo["slots_totais"] == 45
-    assert resumo["slots_reservados"] == 1
+    # Grade 08:00–23:00 = 15 horários por dia: os de anteontem e ontem continuam guardados.
+    hoje = database.agora_local().date()
+    with database.conectar() as conexao:
+        passados = conexao.execute(
+            "SELECT COUNT(*) FROM horarios WHERE quadra_id = ? AND data < ?",
+            (banco["quadra_id"], hoje.isoformat()),
+        ).fetchone()[0]
+    assert passados == 30
 
 
 # --- Usuários ---------------------------------------------------------------------

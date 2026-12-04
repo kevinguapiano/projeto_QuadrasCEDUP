@@ -66,10 +66,12 @@ def test_participante_do_racha_tambem_avalia_a_quadra(racha):
 
     pendentes = database.partidas_para_avaliar(racha["amigo"], racha["quadra_id"])
     assert [p["id"] for p in pendentes] == [racha["reserva_id"]]
-    assert database.avaliar_reserva(racha["reserva_id"], racha["amigo"], 4, "Boa")
-    assert database.avaliar_reserva(racha["reserva_id"], racha["jogador_id"], 5, "")
-    assert database.avaliar_reserva(racha["reserva_id"], racha["amigo"], 3, "de novo")  # edita a nota
-    assert not database.avaliar_reserva(racha["reserva_id"], racha["outro"], 1, "não jogou")
+    quadra = racha["quadra_id"]
+    database.avaliar_quadra(quadra, racha["amigo"], 4, "Boa")
+    database.avaliar_quadra(quadra, racha["jogador_id"], 5, "")
+    database.avaliar_quadra(quadra, racha["amigo"], 3, "de novo")  # edita a nota
+    with pytest.raises(ValueError, match="já jogou"):
+        database.avaliar_quadra(quadra, racha["outro"], 1, "não jogou")
 
     resumo = database.resumo_avaliacoes(racha["quadra_id"])
     assert (resumo["total"], resumo["nota"], resumo["por_nota"][5], resumo["por_nota"][3]) == (2, "4,0", 1, 1)

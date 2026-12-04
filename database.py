@@ -104,8 +104,10 @@ def _avisar_racha(conexao, reserva_id, titulo, mensagem):
         _notificar(conexao, participante["usuario_id"], titulo, mensagem, "/minhas-reservas")
 
 
-def _desfazer_reserva(conexao, reserva_id):
-    """Ao cancelar ou recusar: devolve o uso do cupom e estorna o que foi pago no racha."""
+def _desfazer_reserva(conexao, reserva_id, status):
+    """Cancela ou recusa: muda o status, cancela o pagamento, devolve o cupom e estorna o racha."""
+    conexao.execute("UPDATE reservas SET status = ? WHERE id = ?", (status, reserva_id))
+    conexao.execute("UPDATE pagamentos SET status = 'cancelado' WHERE reserva_id = ?", (reserva_id,))
     reserva = conexao.execute("SELECT cupom_codigo FROM reservas WHERE id = ?", (reserva_id,)).fetchone()
     if reserva is not None and reserva["cupom_codigo"]:
         conexao.execute(
@@ -474,14 +476,15 @@ def criar_usuario(usuario, senha, tipo="gestor", nome_exibicao="", telefone=""):
             )
         except sqlite3.IntegrityError as erro:
             raise ValueError("Esse nome de usuário já está em uso.") from erro
-        return {
-            "id": cursor.lastrowid,
-            "usuario": usuario,
-            "nome_exibicao": nome_exibicao.strip() or usuario,
-            "telefone": telefone.strip(),
-            "foto_url": "",
-            "tipo": tipo,
-        }
+    return _usuario_publico({"id": cursor.lastrowid, "usuario": usuario, "nome_exibicao": nome_exibicao.strip(),
+                             "telefone": telefone.strip(), "foto_url": "", "tipo": tipo})
+
+
+def _usuario_publico(registro):
+    """Dados da sessão, sem salt nem hash da senha."""
+    r = registro
+    return {"id": r["id"], "usuario": r["usuario"], "nome_exibicao": r["nome_exibicao"] or r["usuario"],
+            "telefone": r["telefone"], "foto_url": r["foto_url"], "tipo": r["tipo"]}
 
 
 def autenticar_usuario(usuario, senha):
@@ -496,14 +499,7 @@ def autenticar_usuario(usuario, senha):
     _, senha_hash = _gerar_hash(senha, bytes.fromhex(registro["salt"]))
     if not hmac.compare_digest(senha_hash, registro["senha_hash"]):
         return None
-    return {
-        "id": registro["id"],
-        "usuario": registro["usuario"],
-        "nome_exibicao": registro["nome_exibicao"] or registro["usuario"],
-        "telefone": registro["telefone"],
-        "foto_url": registro["foto_url"],
-        "tipo": registro["tipo"],
-    }
+    return _usuario_publico(registro)
 
 
 def _formatar_nota(media):
@@ -637,16 +633,9 @@ def listar_quadras_gestor(owner_id):
         return [dict(row) for row in rows]
 
 
-def _agora_consulta_horarios(agora=None):
-    momento = agora or agora_local()
-    if momento.tzinfo is None:
-        return momento.replace(tzinfo=FUSO_LOCAL)
-    return momento.astimezone(FUSO_LOCAL)
-
-
 def listar_proximos_horarios_livres_todas(quadra_ids=None, limite=3, agora=None):
     """Busca em uma consulta os próximos horários livres de hoje por quadra."""
-    momento = _agora_consulta_horarios(agora)
+    momento = (agora or agora_local()).astimezone(FUSO_LOCAL)
     limite = max(1, min(int(limite), 100))
     parametros = [momento.date().isoformat(), momento.strftime("%H:%M")]
     filtro_ids = ""
@@ -891,11 +880,7 @@ def _salvar_fotos_adicionais(conexao, quadra_id, principal, fotos):
     """Substitui as fotos extras (até 5, sem repetir a capa)."""
     conexao.execute("DELETE FROM fotos_quadra WHERE quadra_id = ?", (quadra_id,))
     principal = (principal or "").strip()
-    urls = []
-    for url in fotos:
-        url = (url or "").strip()
-        if url and url != principal and url not in urls:
-            urls.append(url)
+    urls = [url for url in dict.fromkeys((url or "").strip() for url in fotos) if url and url != principal]
     conexao.executemany(
         "INSERT INTO fotos_quadra (quadra_id, url, ordem) VALUES (?, ?, ?)",
         [(quadra_id, url, ordem) for ordem, url in enumerate(urls[:5], start=1)],
@@ -918,11 +903,7 @@ def excluir_quadra(quadra_id, owner_id):
             (quadra_id,),
         ).fetchall()
         for reserva in ativas:
-            conexao.execute("UPDATE reservas SET status = 'cancelada' WHERE id = ?", (reserva["id"],))
-            conexao.execute(
-                "UPDATE pagamentos SET status = 'cancelado' WHERE reserva_id = ?", (reserva["id"],)
-            )
-            _desfazer_reserva(conexao, reserva["id"])
+            _desfazer_reserva(conexao, reserva["id"], "cancelada")
             _notificar(
                 conexao,
                 reserva["jogador_id"],
@@ -992,19 +973,8 @@ def solicitar_reserva(quadra_id, jogador_id, dia, data, hora, jogadores_previsto
                    (quadra_id, jogador_id, dia, data, hora, status, duracao_minutos, valor_total,
                     jogadores_previstos, cupom_codigo, desconto)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    quadra_id,
-                    jogador_id,
-                    dia,
-                    data,
-                    hora,
-                    status,
-                    local["duracao_slot"],
-                    valor_total,
-                    jogadores_previstos,
-                    codigo_cupom,
-                    desconto,
-                ),
+                (quadra_id, jogador_id, dia, data, hora, status, local["duracao_slot"], valor_total,
+                 jogadores_previstos, codigo_cupom, desconto),
             )
         except sqlite3.IntegrityError:
             conexao.rollback()
@@ -1051,67 +1021,6 @@ def listar_reservas_pendentes(owner_id):
             (owner_id, *_hoje_e_hora()),
         ).fetchall()
         return [dict(row) for row in rows]
-
-
-def resumo_gestor(owner_id):
-    """Retorna indicadores mensais e de ocupação apenas das quadras do gestor."""
-    agora = agora_local()
-    primeiro_dia_mes = agora.date().replace(day=1).isoformat()
-    if agora.month == 12:
-        proximo_mes = agora.date().replace(year=agora.year + 1, month=1, day=1).isoformat()
-    else:
-        proximo_mes = agora.date().replace(month=agora.month + 1, day=1).isoformat()
-    inicio_30_dias = (agora.date() - timedelta(days=29)).isoformat()
-    hoje = agora.date().isoformat()
-    with conectar() as conexao:
-        mensal = conexao.execute(
-            """SELECT q.owner_id, COUNT(r.id) AS reservas_mes,
-                      COALESCE(SUM(CASE WHEN r.status = 'aceita' THEN 1 ELSE 0 END), 0)
-                          AS reservas_aceitas,
-                      COALESCE(SUM(CASE WHEN r.status = 'aceita' THEN r.valor_total ELSE 0 END), 0)
-                          AS faturamento_estimado
-               FROM quadras q
-               LEFT JOIN reservas r ON r.quadra_id = q.id
-                    AND r.data >= ? AND r.data < ?
-               WHERE q.owner_id = ?
-               GROUP BY q.owner_id""",
-            (primeiro_dia_mes, proximo_mes, owner_id),
-        ).fetchone()
-        ocupacao = conexao.execute(
-            """SELECT q.owner_id, COUNT(h.id) AS slots_totais,
-                      COALESCE(SUM(CASE WHEN EXISTS (
-                          SELECT 1 FROM reservas r
-                          WHERE r.quadra_id = q.id AND r.data = h.data AND r.hora = h.hora
-                            AND r.status IN ('pendente', 'aceita')
-                      ) THEN 1 ELSE 0 END), 0) AS slots_reservados
-               FROM quadras q
-               LEFT JOIN horarios h ON h.quadra_id = q.id
-                    AND h.data >= ? AND h.data <= ?
-               WHERE q.owner_id = ?
-               GROUP BY q.owner_id""",
-            (inicio_30_dias, hoje, owner_id),
-        ).fetchone()
-        mais_procurado = conexao.execute(
-            """SELECT q.owner_id, r.hora, COUNT(*) AS quantidade
-               FROM reservas r JOIN quadras q ON q.id = r.quadra_id
-               WHERE q.owner_id = ? AND r.status IN ('pendente', 'aceita')
-                 AND r.data >= ? AND r.data < ?
-               GROUP BY q.owner_id, r.hora
-               ORDER BY quantidade DESC, r.hora
-               LIMIT 1""",
-            (owner_id, primeiro_dia_mes, proximo_mes),
-        ).fetchone()
-    total = ocupacao["slots_totais"] if ocupacao else 0
-    reservados = ocupacao["slots_reservados"] if ocupacao else 0
-    return {
-        "reservas_mes": mensal["reservas_mes"] if mensal else 0,
-        "reservas_aceitas": mensal["reservas_aceitas"] if mensal else 0,
-        "faturamento_estimado": mensal["faturamento_estimado"] if mensal else 0,
-        "slots_reservados": reservados,
-        "slots_totais": total,
-        "taxa_ocupacao": (reservados / total * 100) if total else 0,
-        "horario_mais_procurado": mais_procurado["hora"] if mais_procurado else "—",
-    }
 
 
 def listar_proximos_jogos(owner_id):
@@ -1297,7 +1206,6 @@ def remover_bloqueio(bloqueio_id, owner_id):
 
 
 def responder_reserva(reserva_id, owner_id, aceitar):
-    status = "aceita" if aceitar else "recusada"
     with conectar() as conexao:
         conexao.execute("BEGIN IMMEDIATE")
         reserva = conexao.execute(
@@ -1312,17 +1220,16 @@ def responder_reserva(reserva_id, owner_id, aceitar):
         inicio = inicio_horario(reserva["data"], reserva["hora"])
         if aceitar and (inicio is None or inicio <= agora_local()):
             return False
-        conexao.execute("UPDATE reservas SET status = ? WHERE id = ?", (status, reserva_id))
         if not aceitar:
+            _desfazer_reserva(conexao, reserva_id, "recusada")
             conexao.execute(
-                """UPDATE horarios SET livre = 1
-                   WHERE quadra_id = ? AND data = ? AND hora = ?""",
+                "UPDATE horarios SET livre = 1 WHERE quadra_id = ? AND data = ? AND hora = ?",
                 (reserva["quadra_id"], reserva["data"], reserva["hora"]),
             )
-            _desfazer_reserva(conexao, reserva_id)
             titulo = "Reserva recusada"
             mensagem = f"O pedido para {reserva['quadra']} não foi aceito."
         else:
+            conexao.execute("UPDATE reservas SET status = 'aceita' WHERE id = ?", (reserva_id,))
             conexao.execute(
                 """INSERT OR IGNORE INTO pagamentos (reserva_id, valor, status)
                    VALUES (?, ?, 'aguardando_integracao')""",
@@ -1424,20 +1331,6 @@ def _salvar_avaliacao(conexao, reserva, jogador_id, nota, comentario):
         conexao, reserva["owner_id"], "Nova avaliação recebida",
         f"{nota} estrela(s) para {reserva['quadra']}.", f"/quadra/{reserva['quadra_id']}",
     )
-    return True
-
-
-def avaliar_reserva(reserva_id, jogador_id, nota, comentario):
-    """Avalia a quadra de uma partida já jogada. Se já avaliou essa quadra, atualiza a nota."""
-    nota = _validar_nota(nota)
-    with conectar() as conexao:
-        conexao.execute("BEGIN IMMEDIATE")
-        reserva = conexao.execute(
-            _SQL_JOGOU + " AND r.id = ?", (jogador_id, jogador_id, reserva_id)
-        ).fetchone()
-        if reserva is None or not _ja_terminou(reserva):
-            return False
-        _salvar_avaliacao(conexao, reserva, jogador_id, nota, comentario)
     return True
 
 
@@ -1565,17 +1458,11 @@ def cancelar_reserva(reserva_id, jogador_id):
                     f"{POLITICA_CANCELAMENTO_HORAS} horas de antecedência."
                 )
 
-        conexao.execute("UPDATE reservas SET status = 'cancelada' WHERE id = ?", (reserva_id,))
+        _desfazer_reserva(conexao, reserva_id, "cancelada")
         conexao.execute(
-            """UPDATE horarios SET livre = 1
-               WHERE quadra_id = ? AND data = ? AND hora = ?""",
+            "UPDATE horarios SET livre = 1 WHERE quadra_id = ? AND data = ? AND hora = ?",
             (reserva["quadra_id"], reserva["data"], reserva["hora"]),
         )
-        conexao.execute(
-            "UPDATE pagamentos SET status = 'cancelado' WHERE reserva_id = ?",
-            (reserva_id,),
-        )
-        _desfazer_reserva(conexao, reserva_id)
         _notificar(
             conexao, reserva["owner_id"], "Reserva cancelada pelo jogador",
             f"A reserva de {reserva['quadra']} em {_data_br(reserva['data'])} às {reserva['hora']} foi cancelada.",
@@ -1687,8 +1574,7 @@ def _expirar_pedidos_pendentes(conexao, agora):
         (hoje, hoje, hora),
     ).fetchall()
     for reserva in vencidas:
-        conexao.execute("UPDATE reservas SET status = 'recusada' WHERE id = ?", (reserva["id"],))
-        _desfazer_reserva(conexao, reserva["id"])
+        _desfazer_reserva(conexao, reserva["id"], "recusada")
         _notificar(
             conexao, reserva["jogador_id"], "Pedido expirado",
             f"O gestor não respondeu ao pedido para {reserva['quadra']} em "

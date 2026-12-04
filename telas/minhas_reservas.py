@@ -17,6 +17,7 @@ from database import (
     partidas_para_avaliar,
 )
 from ui.componentes import (
+    abas,
     botao_principal,
     campo_formulario,
     estado_vazio,
@@ -513,35 +514,7 @@ def construir_tela_minhas_reservas(ctx, reservas=None, rachas=None, para_avaliar
             ],
             ft.Text("Suas reservas", color=TEXTO, weight="bold"),
         ]
-    # Sem TabBarView (exige altura fixa): a aba troca o conteúdo e a página inteira rola.
-    abas = [aba_proximas, aba_historico]
-    corpo_aba = ft.Container(content=abas[0])
-
-    def trocar_aba(e):
-        corpo_aba.content = abas[e.control.selected_index]
-        corpo_aba.update()
-
-    tabs = ft.Tabs(
-        content=ft.Column(
-            [
-                ft.TabBar(
-                    tabs=[
-                        ft.Tab(label="Próximas", icon=ft.Icons.UPCOMING),
-                        ft.Tab(label="Histórico", icon=ft.Icons.HISTORY),
-                    ],
-                    indicator_color=LARANJA,
-                    label_color=LARANJA,
-                    unselected_label_color=TEXTO_SUAVE,
-                    divider_color=BORDA,
-                ),
-                corpo_aba,
-            ],
-            spacing=ESPACAMENTO_1,
-        ),
-        length=2,
-        selected_index=0,
-        on_change=trocar_aba,
-    )
+    tabs = abas([("Próximas", ft.Icons.UPCOMING, aba_proximas), ("Histórico", ft.Icons.HISTORY, aba_historico)])
 
     def tela_ainda_ativa():
         return page.route == "/minhas-reservas" and geracao == ctx.geracao_carregamento
