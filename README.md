@@ -35,6 +35,7 @@ Projeto acadêmico desenvolvido em Python e Flet para o curso Técnico em Desenv
 ### Para gestores
 
 - Criar conta, cadastrar quadras e editar apenas as próprias.
+- Ver **somente as próprias quadras**: na lista de quadras e nos detalhes, as quadras de outros gestores ficam ocultas (só jogadores veem todas).
 - Enviar até **6 fotos por quadra** direto do celular ou do computador (JPG, PNG, WebP ou GIF de até 5 MB), escolher a capa e remover fotos.
 - Definir preço, categorias, comodidades, horários de abertura e fechamento e duração dos slots.
 - Escolher aprovação manual ou confirmação automática das reservas.
@@ -122,7 +123,7 @@ Com o ambiente ativado e as dependências instaladas, execute na raiz:
 pytest -q
 ```
 
-Os testes usam um banco temporário via `tmp_path`; não precisam tocar no banco local `quadras.db`. Eles cobrem reservas, confirmação automática, bloqueios, racha, pagamento simulado e estorno, cupons, dashboard, fotos, perfil e as regras de avaliação por estrelas.
+Os testes usam um banco temporário via `tmp_path`; não precisam tocar no banco local `quadras.db`. Eles cobrem reservas, confirmação automática, bloqueios, racha, pagamento simulado e estorno, cupons, dashboard, fotos, perfil, as regras de avaliação por estrelas e o filtro que mostra a cada gestor só as próprias quadras.
 
 ## Estrutura do projeto
 
@@ -166,6 +167,8 @@ Os testes usam um banco temporário via `tmp_path`; não precisam tocar no banco
 - **Pagamento simulado:** o protótipo não cobra online nem coleta dados de cartão. O pagamento do racha imita o fluxo real (Pix ou cartão de teste, comprovante, estorno), mas grava apenas um registro na tabela `pagamentos_racha` com um código `SIM-...`.
 - **Tabela `pagamentos`:** guarda o vínculo único da reserva com valor, moeda, estado e campos para método/provedor/referência. É criada como `aguardando_integracao` quando o gestor aprova o pedido manualmente e passa a `pago` quando o racha é quitado; é uma base para conectar um provedor de pagamento de verdade no futuro.
 - **Fotos no próprio app:** as imagens enviadas são validadas pelo conteúdo do arquivo (não só pela extensão), gravadas em `assets/uploads` com nome aleatório e servidas pelo Flet; o banco guarda apenas o caminho público.
+- **Gestor vê só as próprias quadras:** a busca e os detalhes filtram pelo dono da quadra, para que um gestor não acompanhe preços, agenda e avaliações dos concorrentes. Jogadores continuam vendo todas.
+
 - **Uma avaliação por jogador em cada quadra:** evita que quem joga muitas vezes pese mais na média. Avaliar de novo apenas altera a nota; o gestor é avisado só na primeira avaliação.
 - **Cupons por faixa de horário:** o desconto vale só para a quadra e a faixa escolhidas, para encher horários ociosos sem baixar o preço dos horários disputados.
 - **Gráficos sem biblioteca externa:** o dashboard monta barras e o mapa de calor com componentes do próprio Flet, com os valores escritos e dicas ao tocar em cada barra ou célula.

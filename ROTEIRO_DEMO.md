@@ -5,7 +5,7 @@
 
 ## Antes de começar
 
-1. Inicie o app (`python main.py`) e confirme que as seis quadras de demonstração aparecem.
+1. Inicie o app (`python main.py`), entre como `jogador` e confirme que as seis quadras de demonstração aparecem. (Um gestor vê só as quadras dele.)
 2. Use a **Arena Coral** (conta `gestor`, aprovação manual) para o fluxo principal.
 3. Crie uma segunda conta de jogador pela tela **Criar conta de jogador** (por exemplo, `amigo`), para entrar no racha e pagar a parte dele.
 4. **Para a avaliação por estrelas**, prepare com antecedência uma reserva **aceita e já terminada** da conta `jogador` em alguma quadra. Só quem já jogou pode avaliar, e uma reserva criada durante a apresentação ainda não aconteceu.
@@ -41,8 +41,9 @@ As senhas são apenas para demonstração local. Para trocar de perfil, use **Sa
 
 1. O pedido pendente aparece no painel. Confira quadra, horário, jogador e valor.
 2. Clique em **Aceitar**.
+3. *(Opcional)* Toque em **Ver minhas quadras** e mostre que aparecem só as três quadras desse gestor.
 
-**Diga:** “Cada gestor só administra as próprias quadras. Ele aceita ou recusa, e o jogador é avisado na hora.”
+**Diga:** “Cada gestor só vê e administra as próprias quadras; as dos concorrentes ficam ocultas. Ele aceita ou recusa, e o jogador é avisado na hora.”
 
 ### 3. Rachar o valor e pagar a parte (2 min)
 

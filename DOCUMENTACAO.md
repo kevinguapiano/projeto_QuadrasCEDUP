@@ -61,6 +61,7 @@ O Quadra Search é um aplicativo feito em Python com Flet que funciona no comput
 ### Para gestores
 
 - Cadastrar e editar as próprias quadras, com até 6 fotos enviadas do aparelho.
+- Ver somente as próprias quadras: as quadras de outros gestores não aparecem na lista nem nos detalhes (só jogadores veem todas).
 - Definir preço, categorias, comodidades, horário de funcionamento, duração dos horários e aprovação manual ou automática.
 - Aprovar ou recusar pedidos e conversar com o jogador pelo WhatsApp.
 - **Agenda:** selecionar vários horários e bloquear (manutenção ou uso próprio) ou liberar de uma vez, ou bloquear uma faixa longa.
@@ -180,8 +181,11 @@ Histórico de commits:
 | 02/12/2026 | Lucas_Cordova | Primeira att do projeto |
 | 03/12/2026 | Lucas_Cordova | Upload de fotos, perfil do jogador, racha e correções gerais |
 | 03/12/2026 | Lucas_Cordova | Pagamento simulado do racha, avaliação por estrelas, agenda e dashboard do gestor |
+| 04/12/2026 | Lucas_Cordova | Simplifica o código: remove duplicações e funções sem uso |
+| 04/12/2026 | Lucas_Cordova | Documentação do projeto conforme o checklist de apresentação |
+| 04/12/2026 | Lucas_Cordova | Gestor vê apenas as próprias quadras; jogador vê todas |
 
-O trabalho novo foi feito em branches (`melhorias-fotos-perfil-racha` e `pagamento-avaliacao-dashboard`) e depois incorporado ao `main`.
+O trabalho novo foi feito em branches (`melhorias-fotos-perfil-racha`, `pagamento-avaliacao-dashboard`, `limpeza-e-documentacao` e `gestor-ve-so-proprias-quadras`) e depois incorporado ao `main`.
 
 **[A PREENCHER]** qual repositório é o oficial do grupo e como o Pablo contribuiu, já que não há commits dele no histórico.
 
@@ -192,7 +196,7 @@ O trabalho novo foi feito em branches (`melhorias-fotos-perfil-racha` e `pagamen
 
 ## 15. Testes realizados
 
-**Testes automatizados (pytest):** 56 testes em 9 arquivos na pasta `tests/`. Cada teste usa um banco SQLite temporário e um relógio fixo, então não altera o banco real e sempre dá o mesmo resultado. Para rodar: `pytest -q`.
+**Testes automatizados (pytest):** 57 testes em 9 arquivos na pasta `tests/`. Cada teste usa um banco SQLite temporário e um relógio fixo, então não altera o banco real e sempre dá o mesmo resultado. Para rodar: `pytest -q`.
 
 | Arquivo | O que verifica |
 | --- | --- |
@@ -203,7 +207,7 @@ O trabalho novo foi feito em branches (`melhorias-fotos-perfil-racha` e `pagamen
 | `test_racha_perfil_fotos.py` | Validação das fotos enviadas, cadastro de quadra, perfil do jogador, convites e regras do racha |
 | `test_pagamento_cupom_dashboard.py` | Pagamento simulado, estorno, cupons, bloqueio de vários horários e dashboard |
 | `test_avaliacoes.py`, `test_avaliacao_quadra.py` | Quem pode avaliar, edição da nota e média da quadra |
-| `test_correcoes.py` | Grade até a meia-noite, pedidos que expiram, exclusão de quadra, senha, tipo de conta e ocupação |
+| `test_correcoes.py` | Grade até a meia-noite, pedidos que expiram, exclusão de quadra, senha, tipo de conta, ocupação e gestor que vê só as próprias quadras |
 
 **[A PREENCHER]** testes manuais ou com usuários reais feitos pelo grupo.
 
