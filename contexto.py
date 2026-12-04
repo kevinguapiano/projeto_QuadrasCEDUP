@@ -11,7 +11,6 @@ import flet as ft
 from database import (
     contar_notificacoes_nao_lidas,
     excluir_quadra as remover_quadra_db,
-    listar_quadras,
     listar_reservas_pendentes,
     renovar_grade_horarios,
 )
@@ -65,10 +64,6 @@ class Contexto:
         self.page.theme_mode = ft.ThemeMode.DARK
         self.page.theme = ft.Theme(color_scheme_seed=LARANJA, use_material3=True)
         self.page.bgcolor = FUNDO
-
-    def recarregar_quadras(self):
-        self.quadras = listar_quadras()
-        return self.quadras
 
     # --- Avisos e diálogos -------------------------------------------------------------
     def avisar(self, mensagem):

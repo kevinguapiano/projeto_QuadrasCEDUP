@@ -506,10 +506,11 @@ def _formatar_nota(media):
     return f"{media:.1f}".replace(".", ",")
 
 
-def listar_quadras(quadra_ids=None):
+def listar_quadras(quadra_ids=None, owner_id=None):
     """Lista quadras ativas com fotos, nota calculada e grade a partir de hoje.
 
-    Usa uma consulta por tabela (sem consultas por quadra) para manter a Home rápida.
+    Com `owner_id`, só as quadras desse gestor. Usa uma consulta por tabela
+    (sem consultas por quadra) para manter a Home rápida.
     """
     agora = agora_local()
     hoje = agora.date().isoformat()
@@ -520,6 +521,9 @@ def listar_quadras(quadra_ids=None):
             return []
         filtro = f" AND q.id IN ({','.join('?' for _ in ids)})"
         parametros = ids
+    if owner_id is not None:
+        filtro += " AND q.owner_id = ?"
+        parametros = [*parametros, owner_id]
 
     with conectar() as conexao:
         quadras = conexao.execute(

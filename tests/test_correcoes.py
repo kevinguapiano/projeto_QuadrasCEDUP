@@ -128,3 +128,16 @@ def test_bloqueio_ate_meia_noite_e_desbloqueio_respeita_outro_bloqueio(banco):
 def test_quadra_sem_avaliacao_tem_nota_zero(banco):
     quadra = database.obter_quadra(banco["quadra_id"])
     assert (quadra["nota"], quadra["total_avaliacoes"], quadra["estrelas"]) == ("0,0", 0, 0)
+
+
+def test_gestor_so_lista_as_proprias_quadras(banco):
+    outro = database.criar_usuario("outro_gestor", "senha-outro-gestor", "gestor")
+    outra_quadra = database.inserir_quadra(
+        {"nome": "Quadra do Outro", "preco_hora": 50.0, "categorias": ["Areia"],
+         "endereco": "Rua B", "descricao": "", "duracao_slot": 60},
+        outro["id"],
+    )
+    ids = lambda owner_id=None: {q["id"] for q in database.listar_quadras(owner_id=owner_id)}
+    assert ids() == {banco["quadra_id"], outra_quadra}  # jogador vê todas
+    assert ids(banco["gestor_id"]) == {banco["quadra_id"]}
+    assert ids(outro["id"]) == {outra_quadra}

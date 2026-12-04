@@ -77,6 +77,8 @@ def construir_tela_detalhes(ctx, quadra_id):
     eh_jogador = sessao_usuario["tipo"] == "jogador"
     # Lê do banco para mostrar a disponibilidade atual (outros jogadores podem ter reservado).
     quadra = obter_quadra(quadra_id)
+    if quadra is not None and not eh_jogador and quadra["owner_id"] != sessao_usuario["id"]:
+        quadra = None  # gestor não vê a quadra de outro gestor
     if quadra is None:
         return ft.View(
             [ft.AppBar(title=ft.Text("Quadra não encontrada")),

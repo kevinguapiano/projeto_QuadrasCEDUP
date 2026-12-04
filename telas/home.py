@@ -455,7 +455,8 @@ def construir_tela_home(ctx):
     def ler_banco():
         renovar_grade_horarios()  # Só faz o trabalho pesado uma vez por dia.
         agora = agora_local()
-        quadras = listar_quadras()
+        # Gestor só enxerga as próprias quadras; jogador vê todas.
+        quadras = listar_quadras(owner_id=None if sessao_usuario["tipo"] == "jogador" else sessao_usuario["id"])
         return {
             "quadras": quadras,
             "favoritos": set(listar_favoritos_ids(sessao_usuario["id"])),

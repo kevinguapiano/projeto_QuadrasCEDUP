@@ -122,7 +122,7 @@ def construir_tela_gestor(ctx):
                 on_click=lambda e: navegar("/cadastrar"),
             ),
             ft.OutlinedButton(
-                "Explorar quadras",
+                "Ver minhas quadras",
                 icon=ft.Icons.LIST_ALT,
                 width=210,
                 height=48,
