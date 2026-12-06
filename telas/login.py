@@ -148,12 +148,16 @@ def construir_tela_login(ctx):
             botao_principal("Entrar", autenticar, ft.Icons.LOGIN, largura=220),
             ft.TextButton("Criar conta de jogador", height=48, on_click=lambda e: abrir_cadastro("jogador")),
             ft.TextButton("Sou gestor: criar minha conta", height=48, on_click=lambda e: abrir_cadastro("gestor")),
-        ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=ESPACAMENTO_2)
+        ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=ESPACAMENTO_2, tight=True)
     )
 
+    # A tela rola: em janelas baixas os botões de cadastro não podem ficar escondidos.
     return ft.View(
-        [ft.Container(content=card_login, alignment=ft.Alignment(0, 0), expand=True)],
+        [card_login],
         route="/",
         padding=16,
         bgcolor=FUNDO,
+        scroll=ft.ScrollMode.AUTO,
+        vertical_alignment=ft.MainAxisAlignment.CENTER,
+        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
     )
