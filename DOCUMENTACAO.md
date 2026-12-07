@@ -186,7 +186,7 @@ Histórico de commits:
 | 04/12/2026 | Lucas_Cordova | Gestor vê apenas as próprias quadras; jogador vê todas |
 | 06/12/2026 | Lucas_Cordova | Login: tela rola para os botões de cadastro não sumirem em janelas baixas |
 
-O trabalho novo foi feito em branches (`melhorias-fotos-perfil-racha`, `pagamento-avaliacao-dashboard`, `limpeza-e-documentacao` e `gestor-ve-so-proprias-quadras`) e depois incorporado ao `main`.
+O trabalho novo foi feito em branches (`melhorias-fotos-perfil-racha`, `pagamento-avaliacao-dashboard`, `limpeza-e-documentacao`, `gestor-ve-so-proprias-quadras` e `claude/player-manager-signup-missing-y2m2ck`) e depois incorporado ao `main`.
 
 **[A PREENCHER]** como o Pablo contribuiu, já que não há commits dele no histórico.
 
