@@ -1,1 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.db
+*.sqlite
+*.sqlite3
+*.db-shm
+*.db-wal
+
+# Ambientes virtuais
 .venv/
+venv/
+env/
+
+# Configuração local e segredos
+.env
+.env.*
+!.env.example
+
+# Editor e sistema operacional
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Fotos enviadas pelo app (dados de uso, não código)
+assets/uploads/*
+!assets/uploads/.gitkeep
