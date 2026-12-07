@@ -167,8 +167,8 @@ Atualmente o sistema é executado **localmente (on-premise)**: o aplicativo e o 
 
 O projeto usa **Git**, com repositórios no **GitHub**:
 
-- Repositório original: `https://github.com/kevinguapiano/projeto_QuadrasCEDUP`
-- Cópia (fork) com as atualizações mais recentes: `https://github.com/lucasgccordova-eng/projeto_QuadrasCEDUP`
+- **Repositório oficial do grupo:** `https://github.com/lucasgccordova-eng/projeto_QuadrasCEDUP`
+- Repositório inicial (de onde o projeto partiu, não recebe mais atualizações): `https://github.com/kevinguapiano/projeto_QuadrasCEDUP`
 
 Histórico de commits:
 
@@ -184,10 +184,11 @@ Histórico de commits:
 | 04/12/2026 | Lucas_Cordova | Simplifica o código: remove duplicações e funções sem uso |
 | 04/12/2026 | Lucas_Cordova | Documentação do projeto conforme o checklist de apresentação |
 | 04/12/2026 | Lucas_Cordova | Gestor vê apenas as próprias quadras; jogador vê todas |
+| 06/12/2026 | Lucas_Cordova | Login: tela rola para os botões de cadastro não sumirem em janelas baixas |
 
 O trabalho novo foi feito em branches (`melhorias-fotos-perfil-racha`, `pagamento-avaliacao-dashboard`, `limpeza-e-documentacao` e `gestor-ve-so-proprias-quadras`) e depois incorporado ao `main`.
 
-**[A PREENCHER]** qual repositório é o oficial do grupo e como o Pablo contribuiu, já que não há commits dele no histórico.
+**[A PREENCHER]** como o Pablo contribuiu, já que não há commits dele no histórico.
 
 ## 14. Link de acesso
 
